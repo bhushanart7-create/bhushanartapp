@@ -23,11 +23,14 @@ Mobile app for artists to register, pay a ₹499 registration fee (Razorpay), up
 - Role-based access control, artist data isolation
 
 ## Implemented (2026-08-14)
-- Backend server.py: auth (register/login/admin-login/me), profile update, payment mock (create-order/verify, idempotent), file upload + token-authenticated serving, paintings CRUD (create/list/get), notifications, artist stats, admin stats/artists/artist-detail/paintings/approve/reject/payments, Excel export (global + per-artist)
-- Default admin seeded at startup (admin@artis.com / Admin@123)
-- Frontend screens: Landing, Register, Login, Admin Login, Payment; Artist Dashboard (stats + FAB + recent), Upload (image picker w/ permissions), My Paintings (filter chips), Painting Detail, Notifications, Profile (editable + photo), Payment Details; Admin Dashboard, Artists (search+filter), Artist Detail (+per-artist export), Paintings (grid+filter), Painting Review (approve/reject modal), Payments (filter), Reports (Excel download/share)
-- Editorial LIGHT design: serif display headings, terracotta accents, testIDs across interactive elements
-- Backend tested: 30/30 pass (auth, payment, upload/serve, paintings, notifications, admin, RBAC, isolation, Excel)
+### Iteration 1 — MVP
+- Full backend + all artist/admin screens, JWT+bcrypt auth, Emergent Object Storage, Excel export. Backend 30/30 tests pass.
+
+### Iteration 2 — Real Razorpay + Email + Branding
+- **Real Razorpay (LIVE keys)**: create-order uses Razorpay Orders API (₹499 = 49900 paise); WebView checkout page served by backend (`/api/payment/checkout`); `/api/payment/verify` verifies HMAC signature + confirms payment server-to-server + atomic activation (idempotent). Frontend uses react-native-webview modal for checkout.
+- **Email notifications (Emergent Resend)**: brand "Bhushan Art", reply-to bhushanart7@gmail.com. Sends on payment success, painting submitted, approved, rejected.
+- **Branding**: BHUSHAN ART logo on landing + payment; app icon, adaptive icon, splash, favicon generated from logo. App name "Bhushan Art"; light UI theme.
+- Backend 35/35 tests pass. Note: Razorpay success path only testable with a real UPI/card transaction in a device build.
 
 ## Backlog / Remaining
 - P1: Real Razorpay integration (needs Key ID + Secret; replace mock verify with signature check + webhook)

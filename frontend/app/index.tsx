@@ -7,6 +7,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Feather } from "@expo/vector-icons";
 import { theme, serifFont } from "@/src/theme";
 import { useAuth } from "@/src/auth";
+import { Logo } from "@/src/Logo";
 
 export default function Landing() {
   const router = useRouter();
@@ -48,6 +49,7 @@ export default function Landing() {
           </View>
 
           <View style={styles.card}>
+            <View style={styles.cardLogo}><Logo width={72} testID="landing-logo" /></View>
             <Text style={styles.title}>Where{"\n"}Artists Belong.</Text>
             <Text style={styles.subtitle}>
               Register, submit your paintings, and let curators discover your work.
@@ -111,6 +113,7 @@ const styles = StyleSheet.create({
     padding: theme.spacing.xl,
     marginTop: theme.spacing.xxl,
   },
+  cardLogo: { marginBottom: theme.spacing.md },
   title: {
     fontFamily: serifFont,
     fontSize: 40,

@@ -1,23 +1,33 @@
 import os
+import uuid
 import pytest
 import requests
 from pathlib import Path
 from dotenv import load_dotenv
+from pymongo import MongoClient
 
 load_dotenv(Path(__file__).parent.parent / ".env")
 
-BASE_URL = os.environ["EXPO_PUBLIC_BACKEND_URL"].rstrip("/") if os.environ.get("EXPO_PUBLIC_BACKEND_URL") else None
-if not BASE_URL:
-    # fall back to frontend .env
-    fe_env = Path(__file__).parent.parent.parent / "frontend" / ".env"
+BASE_URL = None
+fe_env = Path(__file__).parent.parent.parent / "frontend" / ".env"
+if fe_env.exists():
     for line in fe_env.read_text().splitlines():
         if line.startswith("EXPO_PUBLIC_BACKEND_URL="):
             BASE_URL = line.split("=", 1)[1].strip().strip('"').rstrip("/")
+
+MONGO_URL = os.environ["MONGO_URL"]
+DB_NAME = os.environ["DB_NAME"]
 
 
 @pytest.fixture(scope="session")
 def base_url():
     return BASE_URL
+
+
+@pytest.fixture(scope="session")
+def mongo_db():
+    c = MongoClient(MONGO_URL)
+    return c[DB_NAME]
 
 
 @pytest.fixture(scope="session")
@@ -36,9 +46,9 @@ def admin_token(api_client):
 
 
 @pytest.fixture(scope="session")
-def artist_ctx(api_client):
-    """Register a fresh artist, complete mock payment. Returns dict with token, user, headers."""
-    import uuid
+def artist_ctx(api_client, mongo_db):
+    """Register a fresh artist, force-activate via direct DB update (real Razorpay
+    success path cannot be completed automatically with live keys)."""
     email = f"TEST_artist_{uuid.uuid4().hex[:8]}@test.com"
     payload = {
         "full_name": "TEST Artist",
@@ -56,23 +66,38 @@ def artist_ctx(api_client):
     data = r.json()
     token = data["token"]
     headers = {"Authorization": f"Bearer {token}"}
+    user_id = data["user"]["user_id"]
 
-    # create order + verify (mock)
-    r = api_client.post(f"{BASE_URL}/api/payment/create-order", headers=headers)
-    assert r.status_code == 200, r.text
-    order_id = r.json()["order_id"]
-    r = api_client.post(f"{BASE_URL}/api/payment/verify",
-                        headers=headers, json={"order_id": order_id})
-    assert r.status_code == 200, r.text
+    # Directly mark this artist paid/active in DB (live Razorpay can't be automated)
+    mongo_db.artists.update_one(
+        {"user_id": user_id},
+        {"$set": {"payment_status": "paid", "is_active": True,
+                  "payment_id": f"pay_TEST_{uuid.uuid4().hex[:14]}",
+                  "order_id": f"order_TEST_{uuid.uuid4().hex[:14]}",
+                  "amount_paid": 499}},
+    )
+    # Also insert a matching payment record so admin/payments etc. show it
+    mongo_db.payments.insert_one({
+        "order_id": f"order_TEST_{uuid.uuid4().hex[:14]}",
+        "receipt": f"reg_TEST_{uuid.uuid4().hex[:14]}",
+        "artist_id": user_id,
+        "amount": 499,
+        "amount_paise": 49900,
+        "currency": "INR",
+        "status": "success",
+        "payment_id": f"pay_TEST_{uuid.uuid4().hex[:14]}",
+        "signature": "TEST_SIG",
+        "created_at": "2026-01-01T00:00:00+00:00",
+        "paid_at": "2026-01-01T00:00:00+00:00",
+    })
 
     return {"token": token, "user": data["user"], "headers": headers,
-            "email": email, "password": "pass1234", "order_id": order_id}
+            "email": email, "password": "pass1234", "user_id": user_id}
 
 
 @pytest.fixture(scope="session")
 def unpaid_artist_ctx(api_client):
-    """Register another artist WITHOUT paying."""
-    import uuid
+    """Register another artist WITHOUT activating payment."""
     email = f"TEST_unpaid_{uuid.uuid4().hex[:8]}@test.com"
     payload = {
         "full_name": "TEST Unpaid",

@@ -69,27 +69,88 @@ class TestArtistAuth:
         assert r.status_code == 401
 
 
-# ---------- Payment (mock) ----------
+# ---------- Payment (REAL Razorpay LIVE keys) ----------
 class TestPayment:
-    def test_payment_status_after_mock(self, api_client, base_url, artist_ctx):
+    def test_create_order_real_razorpay(self, api_client, base_url, unpaid_artist_ctx):
+        """create-order must call REAL Razorpay Orders API and return live key_id."""
+        r = api_client.post(f"{base_url}/api/payment/create-order",
+                            headers=unpaid_artist_ctx["headers"])
+        assert r.status_code == 200, r.text
+        j = r.json()
+        assert j["order_id"].startswith("order_"), f"order_id: {j['order_id']}"
+        assert j["amount"] == 49900
+        assert j["currency"] == "INR"
+        assert j["key_id"].startswith("rzp_live_"), f"key_id must be live, got {j['key_id']}"
+        # save the real order id for verify tests
+        unpaid_artist_ctx["order_id"] = j["order_id"]
+        unpaid_artist_ctx["key_id"] = j["key_id"]
+
+    def test_create_order_reuses_unpaid(self, api_client, base_url, unpaid_artist_ctx):
+        """Second call must reuse the existing unpaid order (no duplicate)."""
+        r1 = api_client.post(f"{base_url}/api/payment/create-order",
+                             headers=unpaid_artist_ctx["headers"])
+        assert r1.status_code == 200
+        first = r1.json()["order_id"]
+        r2 = api_client.post(f"{base_url}/api/payment/create-order",
+                             headers=unpaid_artist_ctx["headers"])
+        assert r2.status_code == 200
+        assert r2.json()["order_id"] == first, "must reuse the same unpaid order"
+
+    def test_checkout_html_ok(self, api_client, base_url, unpaid_artist_ctx):
+        """GET /api/payment/checkout?token=JWT returns HTML with razorpay script + order id."""
+        r = api_client.get(f"{base_url}/api/payment/checkout",
+                           params={"token": unpaid_artist_ctx["token"]})
+        assert r.status_code == 200, r.text
+        assert r.headers.get("content-type", "").startswith("text/html")
+        body = r.text
+        assert "checkout.razorpay.com/v1/checkout.js" in body
+        assert "rzp_live_" in body
+        # order_id from previous create-order call must be embedded
+        oid = unpaid_artist_ctx.get("order_id")
+        if oid:
+            assert oid in body, "embedded order_id mismatch"
+
+    def test_checkout_html_bad_token(self, api_client, base_url):
+        r = api_client.get(f"{base_url}/api/payment/checkout",
+                           params={"token": "garbage.token.here"})
+        assert r.status_code == 401
+
+    def test_verify_unknown_order_404(self, api_client, base_url, unpaid_artist_ctx):
+        r = api_client.post(f"{base_url}/api/payment/verify",
+                            headers=unpaid_artist_ctx["headers"],
+                            json={"razorpay_order_id": "order_UNKNOWN_xxxxx",
+                                  "razorpay_payment_id": "pay_fake",
+                                  "razorpay_signature": "deadbeef"})
+        assert r.status_code == 404
+
+    def test_verify_invalid_signature_400(self, api_client, base_url, unpaid_artist_ctx):
+        """A known order_id but bogus HMAC signature must be rejected with 400."""
+        oid = unpaid_artist_ctx.get("order_id")
+        if not oid:
+            r0 = api_client.post(f"{base_url}/api/payment/create-order",
+                                 headers=unpaid_artist_ctx["headers"])
+            oid = r0.json()["order_id"]
+        r = api_client.post(f"{base_url}/api/payment/verify",
+                            headers=unpaid_artist_ctx["headers"],
+                            json={"razorpay_order_id": oid,
+                                  "razorpay_payment_id": "pay_fake123",
+                                  "razorpay_signature": "0" * 64})
+        assert r.status_code == 400, f"expected 400 invalid signature, got {r.status_code} {r.text}"
+        assert "signature" in r.text.lower()
+
+    def test_verify_missing_fields_422(self, api_client, base_url, unpaid_artist_ctx):
+        r = api_client.post(f"{base_url}/api/payment/verify",
+                            headers=unpaid_artist_ctx["headers"],
+                            json={"razorpay_order_id": "order_xyz"})
+        assert r.status_code == 422
+
+    def test_payment_status_paid_artist(self, api_client, base_url, artist_ctx):
+        """Paid artist (activated directly in DB via fixture) reports paid/active."""
         r = api_client.get(f"{base_url}/api/payment/status", headers=artist_ctx["headers"])
         assert r.status_code == 200
         j = r.json()
         assert j["payment_status"] == "paid"
         assert j["is_active"] is True
-        assert len(j["payments"]) >= 1
-
-    def test_verify_invalid_order(self, api_client, base_url, artist_ctx):
-        r = api_client.post(f"{base_url}/api/payment/verify",
-                            headers=artist_ctx["headers"],
-                            json={"order_id": "order_invalid_xyz"})
-        assert r.status_code == 404
-
-    def test_payment_notification_created(self, api_client, base_url, artist_ctx):
-        r = api_client.get(f"{base_url}/api/notifications", headers=artist_ctx["headers"])
-        assert r.status_code == 200
-        titles = [n["title"] for n in r.json()["items"]]
-        assert any("Payment" in t for t in titles)
 
 
 # ---------- Image upload ----------

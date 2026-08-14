@@ -1,0 +1,48 @@
+{
+  "summary": "Backend regression + REAL Razorpay integration testing complete. 35/35 pytest cases pass (100%). New coverage: (1) POST /api/payment/create-order calls the LIVE Razorpay Orders API and returns a real order_id (order_...) with amount=49900, currency=INR, and key_id starting with 'rzp_live_'; (2) second create-order call reuses the same unpaid order (no duplicate order created); (3) GET /api/payment/checkout?token=JWT returns text/html containing the checkout.razorpay.com script, the live key_id, and the embedded order_id; returns 401 for an invalid JWT; (4) POST /api/payment/verify returns 404 for an unknown order and 400 for an invalid HMAC signature (with the new schema {razorpay_order_id, razorpay_payment_id, razorpay_signature}); 422 for missing fields. Full success path is not automatable with live keys (needs a real card/UPI transaction — as documented). Emergent-managed Resend email sends are triggered on painting create/approve/reject and are non-blocking (wrapped in try/except, run_in_threadpool) — no unhandled errors observed in backend logs. Full regression across artist auth, profile update, image upload+serve, painting CRUD (still 402 for unpaid artists), notifications, artist stats, admin login/stats/artists/paintings/approve/reject/payments and Excel export (global + per-artist) all still green. RBAC (artist->admin 403, unauth 401, invalid-token 401) enforced.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/paintings", "issue": "image_path is stored verbatim with no validation that it exists in db.files or is owned by the artist. Low-risk but worth adding an ownership lookup."},
+      {"endpoint": "GET /api/files/{path}", "issue": "Auth check only validates JWT signature; any authenticated artist can fetch any other artist's file by knowing the UUID path. Add owner_id/role check against db.files metadata."},
+      {"endpoint": "GET /api/admin/export", "issue": "Column width loop `chr(64 + i) if i <= 26 else 'A'` collapses every column beyond 26 to column 'A'. Currently unreachable (21 headers) but fragile; use openpyxl.utils.get_column_letter."},
+      {"endpoint": "POST /api/payment/verify", "issue": "Unknown-order branch uses raw MongoDB find (not `{_id:0}` projection) — harmless because the doc is only read for status, but consistency suggests adding the projection."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/conftest.py",
+    "/app/backend/tests/test_artis_backend.py",
+    "/app/test_reports/pytest/pytest_results.xml"
+  ],
+  "action_items": [
+    "None blocking. Consider hardening file access (owner check on GET /api/files/{path}) and validating image_path ownership on POST /api/paintings.",
+    "Frontend testing NOT performed (backend-only per review request). To manually validate the Razorpay flow end-to-end, open the app, register, tap Pay, complete a real ₹499 UPI/card payment inside the WebView, and confirm /api/payment/verify activates the account and sends the Resend confirmation email.",
+    "Consider adding an admin audit log for approve/reject actions."
+  ],
+  "critical_code_review_comments": [
+    "Razorpay LIVE keys correctly loaded from backend/.env; _razorpay_create_order uses HTTP Basic auth against api.razorpay.com and returns 502 on upstream failure — good.",
+    "HMAC signature verification uses hmac.compare_digest (constant-time) with sha256 over `order_id|payment_id` — correct per Razorpay spec.",
+    "verify endpoint additionally calls Razorpay GET /payments/{id} server-to-server and cross-checks order_id, amount, and status ∈ {authorized, captured} — defence-in-depth beyond just HMAC.",
+    "Payment success handler uses find_one_and_update with `status:{$ne:'success'}` filter → truly idempotent (no duplicate notification/email on second call).",
+    "Email helper _send_email_sync refuses payloads containing <form>/<input>, catches all exceptions, and returns None — non-blocking as required. send_email_async runs it in a thread pool so email latency doesn't block the request.",
+    "Checkout HTML endpoint reuses the same order (via the same query as /create-order) so scanning a QR / opening WebView twice doesn't create duplicate live orders.",
+    "MongoDB '_id' consistently excluded via projection {_id: 0} across all list/get endpoints.",
+    "server.py is now 892 lines — approaching the split threshold; consider factoring into routers (auth, admin, paintings, payments, email, storage) before the next feature drop."
+  ],
+  "updated_files": [
+    "/app/backend/tests/conftest.py (rewritten: activates paid artist via direct DB update because live Razorpay cannot be completed automatically; adds pymongo fixture)",
+    "/app/backend/tests/test_artis_backend.py (TestPayment rewritten for real Razorpay: create-order returns live key + order_, checkout HTML, invalid signature 400, unknown order 404, missing fields 422, order reuse)"
+  ],
+  "success_rate": {"backend": "100% (35/35)", "frontend": "not tested (backend-only request)"},
+  "seed_data_creation": "Each pytest worker (2 workers via xdist loadscope) creates 2 TEST_-prefixed artists per session: one paid (activated via direct MongoDB update — is_active=True, payment_status=paid, plus a synthetic payments row with status=success) and one unpaid (used to exercise the real Razorpay create-order flow and 400/404 verify rejection paths). Paid artist also creates ~3 paintings for admin approve/reject/list coverage. No automated cleanup.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "35/35 backend tests green. Payment SUCCESS path is deliberately not automated — live keys mean HMAC signatures can't be faked. To test success path, use a real device/Expo Go and pay ₹499 via UPI. Fixture paid-artist activation is done via a direct MongoDB write in conftest.py — do NOT try to run the live signature verify path in CI. Each pytest run creates real Razorpay orders on the LIVE account (they auto-expire, but visible in the Razorpay dashboard). Frontend testing (Expo web preview at EXPO_PUBLIC_BACKEND_URL) is the recommended next step: verify the payment WebView opens the checkout page, the brand logo renders, and register→pay→submit-painting flow works UI-wise.",
+  "rca_of_issue": "N/A — no failing tests. Previous iteration used a mock payment fixture that no longer applies (backend switched to real Razorpay). Fix: rewrote conftest.py to (a) directly update MongoDB to activate the paid-artist fixture and (b) use pymongo (MongoClient) for that write. Rewrote TestPayment to validate the new real-Razorpay contract (order_id prefix, live key_id, HTML checkout, HMAC rejection, unknown-order 404)."
+}

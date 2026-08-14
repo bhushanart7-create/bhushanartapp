@@ -1,24 +1,28 @@
 {
   "expo": {
-    "name": "frontend",
+    "name": "Bhushan Art",
     "slug": "frontend",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": "frontend",
-    "userInterfaceStyle": "automatic",
+    "scheme": "bhushanart",
+    "userInterfaceStyle": "light",
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.emergent.paintsubmit.vk3tf1"
+      "bundleIdentifier": "com.emergent.paintsubmit.vk3tf1",
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "Upload your paintings and profile photo"
+      }
     },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/adaptive-icon.png",
-        "backgroundColor": "#000000"
+        "backgroundColor": "#FFFFFF"
       },
       "edgeToEdgeEnabled": true,
-      "package": "com.emergent.paintsubmit.vk3tf1"
+      "package": "com.emergent.paintsubmit.vk3tf1",
+      "permissions": ["android.permission.READ_MEDIA_IMAGES"]
     },
     "web": {
       "bundler": "metro",
@@ -31,9 +35,9 @@
         "expo-splash-screen",
         {
           "image": "./assets/images/splash-image.png",
-          "imageWidth": 200,
+          "imageWidth": 220,
           "resizeMode": "contain",
-          "backgroundColor": "#000000"
+          "backgroundColor": "#FFFFFF"
         }
       ],
       "expo-font"

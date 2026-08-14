@@ -9,7 +9,8 @@ from pydantic import BaseModel, Field, EmailStr
 from typing import List, Optional
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
-import os, uuid, logging, jwt, bcrypt, requests, io, mimetypes
+from html import escape
+import os, uuid, logging, jwt, bcrypt, requests, io, mimetypes, hmac, hashlib
 
 from openpyxl import Workbook
 
@@ -28,6 +29,18 @@ DEFAULT_ADMIN_EMAIL = os.environ["DEFAULT_ADMIN_EMAIL"]
 DEFAULT_ADMIN_PASSWORD = os.environ["DEFAULT_ADMIN_PASSWORD"]
 DEFAULT_ADMIN_NAME = os.environ["DEFAULT_ADMIN_NAME"]
 REGISTRATION_FEE = int(os.environ["REGISTRATION_FEE"])
+
+RAZORPAY_KEY_ID = os.environ["RAZORPAY_KEY_ID"]
+RAZORPAY_KEY_SECRET = os.environ["RAZORPAY_KEY_SECRET"]
+RAZORPAY_API = "https://api.razorpay.com/v1"
+REGISTRATION_AMOUNT_PAISE = REGISTRATION_FEE * 100
+
+# Email (Emergent managed Resend) — base URL is a hardcoded constant on purpose
+EMAIL_BASE_URL = "https://integrations.emergentagent.com"
+EMERGENT_EMAIL_KEY = os.environ["EMERGENT_EMAIL_KEY"]
+EMAIL_FROM_NAME = os.environ["EMAIL_FROM_NAME"]
+EMAIL_REPLY_TO = os.environ.get("EMAIL_REPLY_TO")
+OWNER_EMAIL = os.environ.get("OWNER_EMAIL")
 
 STORAGE_BASE = (os.environ.get("INTEGRATION_PROXY_URL") or "").strip() or "https://integrations.emergentagent.com"
 STORAGE_URL = STORAGE_BASE.rstrip("/") + "/objstore/api/v1/storage"
@@ -174,8 +187,9 @@ class RejectRequest(BaseModel):
 
 
 class PaymentVerifyRequest(BaseModel):
-    order_id: str
-    payment_id: Optional[str] = None
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
 
 
 class ProfileUpdate(BaseModel):
@@ -185,6 +199,83 @@ class ProfileUpdate(BaseModel):
     state: Optional[str] = None
     pincode: Optional[str] = None
     profile_photo_path: Optional[str] = None
+
+
+# ----- Email (Emergent managed Resend) -----
+def _send_email_sync(to: str, subject: str, html: str) -> Optional[str]:
+    """Server-side templated email. `html` is built from fixed templates only."""
+    if "<form" in html.lower() or "<input" in html.lower():
+        logger.error("Refusing to send email containing a form/input")
+        return None
+    payload = {"to": [to], "subject": subject, "html": html, "from_name": EMAIL_FROM_NAME}
+    if EMAIL_REPLY_TO:
+        payload["contact_email"] = EMAIL_REPLY_TO
+    try:
+        r = requests.post(
+            f"{EMAIL_BASE_URL}/api/v1/email/send",
+            headers={"X-Email-Key": EMERGENT_EMAIL_KEY},
+            json=payload,
+            timeout=30,
+        )
+        r.raise_for_status()
+        return r.json().get("id")
+    except Exception as e:
+        logger.error(f"Email send failed: {e}")
+        return None
+
+
+def _email_shell(heading: str, lines: list[str], accent: str = "#B35B47") -> str:
+    body = "".join(f'<p style="margin:0 0 12px;font-size:15px;color:#333;line-height:22px">{l}</p>' for l in lines)
+    return (
+        f'<table role="presentation" width="100%" style="background:#FAFAFA;padding:24px">'
+        f'<tr><td align="center">'
+        f'<table role="presentation" width="480" style="background:#fff;border-radius:12px;overflow:hidden;font-family:Arial,sans-serif">'
+        f'<tr><td style="background:{accent};padding:20px 24px">'
+        f'<span style="color:#fff;font-size:20px;font-weight:bold;letter-spacing:1px">BHUSHAN ART</span></td></tr>'
+        f'<tr><td style="padding:24px">'
+        f'<h1 style="margin:0 0 16px;font-size:20px;color:#1A1A1A">{heading}</h1>'
+        f'{body}'
+        f'<p style="margin:24px 0 0;font-size:12px;color:#888">Sent by {escape(EMAIL_FROM_NAME)}. '
+        f'We never ask for your password or card details by email.</p>'
+        f'</td></tr></table></td></tr></table>'
+    )
+
+
+async def send_email_async(to: Optional[str], subject: str, html: str):
+    if not to:
+        return
+    await run_in_threadpool(_send_email_sync, to, subject, html)
+
+
+# ----- Razorpay -----
+def _razorpay_create_order(amount_paise: int, receipt: str, notes: dict) -> dict:
+    r = requests.post(
+        f"{RAZORPAY_API}/orders",
+        auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET),
+        json={"amount": amount_paise, "currency": "INR", "receipt": receipt, "notes": notes},
+        timeout=20,
+    )
+    if r.status_code >= 400:
+        logger.error(f"Razorpay order failed: {r.status_code} {r.text}")
+        raise HTTPException(status_code=502, detail="Could not create payment order")
+    return r.json()
+
+
+def _razorpay_get_payment(payment_id: str) -> dict:
+    r = requests.get(
+        f"{RAZORPAY_API}/payments/{payment_id}",
+        auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET),
+        timeout=20,
+    )
+    if r.status_code >= 400:
+        raise HTTPException(status_code=502, detail="Could not confirm payment")
+    return r.json()
+
+
+def _verify_signature(order_id: str, payment_id: str, signature: str) -> bool:
+    msg = f"{order_id}|{payment_id}".encode()
+    expected = hmac.new(RAZORPAY_KEY_SECRET.encode(), msg, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
 
 
 # ----- Notifications -----
@@ -352,52 +443,168 @@ async def update_profile(update: ProfileUpdate, user=Depends(require_artist)):
     return doc
 
 
-# ---- Payment (mock Razorpay) ----
+# ---- Payment (Razorpay) ----
 @api.post("/payment/create-order")
 async def create_order(user=Depends(require_artist)):
-    order_id = f"order_{uuid.uuid4().hex[:16]}"
+    # Reuse an existing unpaid order if present
+    existing = await db.payments.find_one(
+        {"artist_id": user["user_id"], "status": {"$in": ["created", "attempted"]}},
+        {"_id": 0},
+        sort=[("created_at", -1)],
+    )
+    if existing:
+        return {
+            "order_id": existing["order_id"],
+            "amount": REGISTRATION_AMOUNT_PAISE,
+            "currency": "INR",
+            "key_id": RAZORPAY_KEY_ID,
+        }
+
+    receipt = f"reg_{uuid.uuid4().hex[:20]}"
+    rz = await run_in_threadpool(
+        _razorpay_create_order,
+        REGISTRATION_AMOUNT_PAISE,
+        receipt,
+        {"purpose": "registration", "artist_id": user["user_id"]},
+    )
     doc = {
-        "order_id": order_id,
+        "order_id": rz["id"],
+        "receipt": receipt,
         "artist_id": user["user_id"],
         "amount": REGISTRATION_FEE,
+        "amount_paise": REGISTRATION_AMOUNT_PAISE,
         "currency": "INR",
         "status": "created",
         "created_at": iso(now_utc()),
     }
     await db.payments.insert_one(doc)
-    doc.pop("_id", None)
-    return {"order_id": order_id, "amount": REGISTRATION_FEE, "currency": "INR", "key": "rzp_test_mock"}
+    return {
+        "order_id": rz["id"],
+        "amount": REGISTRATION_AMOUNT_PAISE,
+        "currency": "INR",
+        "key_id": RAZORPAY_KEY_ID,
+    }
+
+
+@api.get("/payment/checkout")
+async def checkout_page(token: str = Query(...)):
+    """Serves a Razorpay checkout page loaded inside the app's WebView."""
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        user_id = payload["user_id"]
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+
+    artist = await db.artists.find_one({"user_id": user_id}, {"_id": 0})
+    if not artist:
+        raise HTTPException(status_code=404, detail="Artist not found")
+
+    # Get or create an order for this artist
+    order = await db.payments.find_one(
+        {"artist_id": user_id, "status": {"$in": ["created", "attempted"]}},
+        {"_id": 0}, sort=[("created_at", -1)],
+    )
+    if not order:
+        receipt = f"reg_{uuid.uuid4().hex[:20]}"
+        rz = await run_in_threadpool(_razorpay_create_order, REGISTRATION_AMOUNT_PAISE, receipt,
+                                     {"purpose": "registration", "artist_id": user_id})
+        order = {
+            "order_id": rz["id"], "receipt": receipt, "artist_id": user_id,
+            "amount": REGISTRATION_FEE, "amount_paise": REGISTRATION_AMOUNT_PAISE,
+            "currency": "INR", "status": "created", "created_at": iso(now_utc()),
+        }
+        await db.payments.insert_one(order)
+
+    html = f"""<!DOCTYPE html><html><head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+  body {{ margin:0; font-family:-apple-system,Arial,sans-serif; background:#FAFAFA; display:flex; flex-direction:column; align-items:center; justify-content:center; height:100vh; }}
+  .box {{ text-align:center; padding:24px; }}
+  .brand {{ font-size:22px; font-weight:bold; color:#B35B47; letter-spacing:1px; }}
+  .amt {{ font-size:40px; margin:12px 0; color:#1A1A1A; }}
+  .sub {{ color:#6E6E6E; font-size:14px; }}
+  .btn {{ margin-top:24px; background:#B35B47; color:#fff; border:none; padding:16px 32px; border-radius:12px; font-size:16px; font-weight:600; }}
+</style>
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+</head><body>
+<div class="box">
+  <div class="brand">BHUSHAN ART</div>
+  <div class="amt">&#8377;{REGISTRATION_FEE}</div>
+  <div class="sub">One-time registration fee</div>
+  <button class="btn" id="payBtn" onclick="startPayment()">Pay Now</button>
+</div>
+<script>
+function post(msg) {{ if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify(msg)); }}
+function startPayment() {{
+  var options = {{
+    key: "{RAZORPAY_KEY_ID}",
+    amount: "{REGISTRATION_AMOUNT_PAISE}",
+    currency: "INR",
+    name: "Bhushan Art",
+    description: "Artist Registration Fee",
+    order_id: "{order['order_id']}",
+    prefill: {{ name: "{escape(artist['full_name'])}", email: "{escape(artist['email'])}", contact: "{escape(artist.get('mobile',''))}" }},
+    theme: {{ color: "#B35B47" }},
+    handler: function (response) {{
+      post({{ event: "success", razorpay_order_id: response.razorpay_order_id, razorpay_payment_id: response.razorpay_payment_id, razorpay_signature: response.razorpay_signature }});
+    }},
+    modal: {{ ondismiss: function () {{ post({{ event: "dismiss" }}); }} }}
+  }};
+  var rzp = new Razorpay(options);
+  rzp.on('payment.failed', function (resp) {{ post({{ event: "failed", description: resp.error && resp.error.description }}); }});
+  rzp.open();
+}}
+window.onload = function() {{ setTimeout(startPayment, 400); }};
+</script>
+</body></html>"""
+    return Response(content=html, media_type="text/html")
 
 
 @api.post("/payment/verify")
 async def verify_payment(req: PaymentVerifyRequest, user=Depends(require_artist)):
-    payment = await db.payments.find_one({"order_id": req.order_id, "artist_id": user["user_id"]})
+    payment = await db.payments.find_one({"order_id": req.razorpay_order_id, "artist_id": user["user_id"]})
     if not payment:
         raise HTTPException(status_code=404, detail="Order not found")
 
-    # Idempotent: if already paid, return existing result without re-notifying
+    # Idempotent
     if payment.get("status") == "success":
-        return {"status": "success", "payment_id": payment.get("payment_id"), "order_id": req.order_id}
+        return {"status": "success", "payment_id": payment.get("payment_id"), "order_id": req.razorpay_order_id}
 
-    # MOCK verification (in real Razorpay integration, verify signature with secret key)
-    payment_id = req.payment_id or f"pay_{uuid.uuid4().hex[:16]}"
-    await db.payments.update_one(
-        {"order_id": req.order_id},
-        {"$set": {
-            "status": "success",
-            "payment_id": payment_id,
-            "paid_at": iso(now_utc()),
-        }},
-    )
-    await db.artists.update_one(
-        {"user_id": user["user_id"]},
-        {"$set": {"payment_status": "paid", "is_active": True, "payment_id": payment_id, "order_id": req.order_id, "amount_paid": REGISTRATION_FEE}},
-    )
+    # Verify HMAC signature
+    if not _verify_signature(req.razorpay_order_id, req.razorpay_payment_id, req.razorpay_signature):
+        raise HTTPException(status_code=400, detail="Invalid payment signature")
 
-    await push_notification(user["user_id"], "Payment successful",
-                            f"Your ₹{REGISTRATION_FEE} registration payment was received. Your account is now active.",
-                            kind="success")
-    return {"status": "success", "payment_id": payment_id, "order_id": req.order_id}
+    # Confirm with Razorpay server-to-server
+    pay = await run_in_threadpool(_razorpay_get_payment, req.razorpay_payment_id)
+    if (pay.get("order_id") != req.razorpay_order_id
+            or pay.get("amount") != payment.get("amount_paise")
+            or pay.get("status") not in {"authorized", "captured"}):
+        raise HTTPException(status_code=400, detail="Payment does not match registration order")
+
+    # Atomic activation
+    updated = await db.payments.find_one_and_update(
+        {"order_id": req.razorpay_order_id, "status": {"$ne": "success"}},
+        {"$set": {"status": "success", "payment_id": req.razorpay_payment_id,
+                  "signature": req.razorpay_signature, "paid_at": iso(now_utc())}},
+    )
+    if updated:
+        await db.artists.update_one(
+            {"user_id": user["user_id"]},
+            {"$set": {"payment_status": "paid", "is_active": True,
+                      "payment_id": req.razorpay_payment_id, "order_id": req.razorpay_order_id,
+                      "amount_paid": REGISTRATION_FEE}},
+        )
+        await push_notification(user["user_id"], "Payment successful",
+                                f"Your ₹{REGISTRATION_FEE} registration payment was received. Your account is now active.",
+                                kind="success")
+        html = _email_shell("Welcome to Bhushan Art!", [
+            f"Hi {escape(user['full_name'])}, your registration payment of ₹{REGISTRATION_FEE} was received successfully.",
+            f"Your account is now active. You can start submitting your paintings for review.",
+            f"Payment ID: {escape(req.razorpay_payment_id)}",
+        ])
+        await send_email_async(user.get("email"), "Your Bhushan Art registration is confirmed", html)
+
+    return {"status": "success", "payment_id": req.razorpay_payment_id, "order_id": req.razorpay_order_id}
 
 
 @api.get("/payment/status")
@@ -432,6 +639,11 @@ async def create_painting(p: PaintingCreate, user=Depends(require_artist)):
     await push_notification(user["user_id"], "Painting submitted",
                             f'Your painting "{p.title}" has been submitted for review.',
                             kind="info")
+    html = _email_shell("Painting Submitted", [
+        f"Hi {escape(user['full_name'])}, your painting <strong>{escape(p.title)}</strong> has been submitted for review.",
+        "Our team will review it shortly and you'll be notified of the outcome.",
+    ])
+    await send_email_async(user.get("email"), f'Submission received: "{p.title}"', html)
     return doc
 
 
@@ -550,6 +762,13 @@ async def approve_painting(painting_id: str, _=Depends(require_admin)):
     await push_notification(p["artist_id"], "Painting approved",
                             f'Your painting "{p["title"]}" has been approved by the admin.',
                             kind="success")
+    artist = await db.artists.find_one({"user_id": p["artist_id"]}, {"_id": 0, "email": 1, "full_name": 1})
+    if artist:
+        html = _email_shell("Painting Approved 🎉", [
+            f"Great news {escape(artist.get('full_name',''))}! Your painting <strong>{escape(p['title'])}</strong> has been approved.",
+            "Thank you for submitting your work to Bhushan Art.",
+        ], accent="#3E7755")
+        await send_email_async(artist.get("email"), f'Approved: "{p["title"]}"', html)
     return {"ok": True}
 
 
@@ -565,6 +784,14 @@ async def reject_painting(painting_id: str, req: RejectRequest, _=Depends(requir
     await push_notification(p["artist_id"], "Painting rejected",
                             f'Your painting "{p["title"]}" was rejected. Reason: {req.reason}',
                             kind="error")
+    artist = await db.artists.find_one({"user_id": p["artist_id"]}, {"_id": 0, "email": 1, "full_name": 1})
+    if artist:
+        html = _email_shell("Painting Update", [
+            f"Hi {escape(artist.get('full_name',''))}, your painting <strong>{escape(p['title'])}</strong> was not approved this time.",
+            f"Reason: {escape(req.reason)}",
+            "You're welcome to revise and submit again.",
+        ], accent="#A34141")
+        await send_email_async(artist.get("email"), f'Update on your painting "{p["title"]}"', html)
     return {"ok": True}
 
 
