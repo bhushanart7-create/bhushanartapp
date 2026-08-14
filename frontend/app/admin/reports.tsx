@@ -21,9 +21,9 @@ export default function AdminReports() {
     try {
       const t = await storage.secureGet<string>("artis_auth_token", "");
       const base = (process.env.EXPO_PUBLIC_BACKEND_URL || "").replace(/\/$/, "");
-      const path = key === "catalog" ? "/api/admin/export/catalog" : "/api/admin/export";
+      const path = key === "catalog" ? "/api/admin/export/catalog" : key === "tickets" ? "/api/admin/export/tickets" : "/api/admin/export";
       const url = `${base}${path}?public_base=${encodeURIComponent(base)}`;
-      const fname = key === "catalog" ? `bhushanart_catalog_${Date.now()}.xlsx` : `bhushanart_report_${Date.now()}.xlsx`;
+      const fname = key === "catalog" ? `bhushanart_catalog_${Date.now()}.xlsx` : key === "tickets" ? `bhushanart_tickets_${Date.now()}.xlsx` : `bhushanart_report_${Date.now()}.xlsx`;
 
       if (Platform.OS === "web") {
         const res = await fetch(url, { headers: { Authorization: `Bearer ${t}` } });
@@ -58,6 +58,7 @@ export default function AdminReports() {
   const reports = [
     { key: "all", title: "Complete Report", desc: "All artists + paintings with clickable image & photo URLs", icon: "database" },
     { key: "catalog", title: "Marketplace Catalog", desc: "Product-catalog format (SKU, images, HSN, GST...) with downloadable image URLs", icon: "shopping-bag" },
+    { key: "tickets", title: "Support Tickets", desc: "All artist queries & full conversation history", icon: "message-square" },
   ];
 
   return (

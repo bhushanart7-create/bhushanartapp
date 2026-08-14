@@ -14,6 +14,9 @@ export function StatusPill({ status }: { status: string }) {
     success: { bg: "#E8F1EC", fg: theme.colors.success, icon: "check-circle" },
     failed: { bg: "#F5E6E6", fg: theme.colors.error, icon: "x-circle" },
     created: { bg: "#FBF1DE", fg: theme.colors.warning, icon: "clock" },
+    open: { bg: "#FBF1DE", fg: theme.colors.warning, icon: "message-circle" },
+    answered: { bg: "#E8F1EC", fg: theme.colors.success, icon: "corner-up-left" },
+    closed: { bg: theme.colors.surfaceTertiary, fg: theme.colors.muted, icon: "check" },
   };
   const s = map[status] || { bg: theme.colors.surfaceSecondary, fg: theme.colors.muted, icon: "circle" };
   return (

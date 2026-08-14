@@ -41,6 +41,16 @@ Mobile app for artists to register, pay a ₹499 registration fee (Razorpay), up
 ## Next Tasks
 - Offer About/Contact screens + forgot password as next features on user request
 
+### Iteration 6 — Admin alerts + Support Ticket/Chat system (2026-08-14)
+- Admin (OWNER_EMAIL = bhushanart7@gmail.com) now gets an email on **new artist registration** and on **payment received**.
+- **Support ticket / chat system** (artist ↔ admin):
+  - `POST /api/tickets` (artist) create query (subject + message) → confirmation email to artist + alert email to admin.
+  - `GET /api/tickets` (artist own), `GET /api/tickets/{id}` (artist/admin), `POST /api/tickets/{id}/reply` (artist or admin — role auto-detected; admin reply → artist in-app notification + email; artist reply → admin email), `POST /api/tickets/{id}/close`.
+  - `GET /api/admin/tickets?status=` list all with filter. Ticket statuses: open / answered / closed.
+  - `GET /api/admin/export/tickets` → Excel of all tickets + full message history.
+- Admin stats now include open_tickets + unanswered_tickets; artist stats include open_tickets.
+- Frontend: shared `TicketChat` chat UI (bubbles, reply input, close), artist Support list + New Query modal, admin Tickets list + reply, dashboard entry points (artist "Support" quick action; admin "Support Tickets" nav card with unanswered badge + "Open Tickets" stat), tickets export card in Reports.
+
 ### Iteration 5 — Full catalog fields at upload + registration email (2026-08-14)
 - Painting upload now captures the full marketplace catalog dataset: up to 10 images + 2 videos, Sku Id, Selling Price, MRP, Cost Price, Quantity, Packaging L/B/H (cm), Weight (kg), GST %, Product Type, Size Type, Colour, HSN Code, Return/Exchange Condition, Size Chart, Description.
 - `PaintingCreate` model + create_painting store all fields (extra_image_paths, video_paths + catalog fields). `/upload` now accepts video/* (≤60MB) in addition to image/* (≤15MB).

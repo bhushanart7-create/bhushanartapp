@@ -1,0 +1,54 @@
+{
+  "summary": "Iteration 7 — Support Ticket system (artist<->admin chat), admin ticket export to Excel, admin/artist stats ticket counters, and best-effort registration/payment admin emails. Added /app/backend/tests/test_tickets.py with 23 targeted tests: (1) POST /api/tickets returns {ticket_id, status:'open', last_sender:'artist', messages:[1 msg], artist_id/email/name, no _id}; admin=>403, unauth=>401; (2) GET /api/tickets returns only caller's tickets and 403 for admin; (3) GET /api/tickets/{id} accessible by owning artist AND admin, other artist=>403, unauth=>401, unknown=>404; (4) POST /api/tickets/{id}/reply as admin appends sender='admin', sets status='answered', last_sender='admin', AND creates in-app notification (title 'Support reply') verified via GET /api/notifications; as owning artist appends sender='artist' status='open' last_sender='artist'; cross-artist reply=>403; (5) POST /api/tickets/{id}/close by owner OR admin sets status='closed'; (6) GET /api/admin/tickets lists all, ?status=open|answered|closed filters correctly, artist/unauth rejected; (7) GET /api/admin/export/tickets returns valid xlsx with sheet 'Support Tickets' whose header exactly matches [Ticket ID, Artist Name, Artist Email, Subject, Status, Created, Last Updated, Message #, Sender, Message, Message Time] and produces one row per message (verified 2-message ticket => 2 rows with correct sender/body/msg# ordering); admin-only; (8) GET /api/admin/stats includes int open_tickets + int unanswered_tickets with open>=unanswered; GET /api/artist/stats includes int open_tickets; (9) POST /api/auth/register still returns 200 token+user regardless of email backend (best-effort). Result: 23/23 new tests pass. Full regression: 104/104 pass sequentially (81 pre-existing + 23 new). No new backend issues found in iteration 7. No mocked APIs used.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "server.py", "issue": "File is now 1453 lines (up from 1266 in iteration 6) — well above the 700-line threshold. Recommend splitting into routers: auth/payments, paintings, uploads, catalog/exports, admin, notifications, tickets."},
+      {"endpoint": "POST /api/tickets", "issue": "TicketCreate model has no min_length/max_length constraints on subject/message — an empty string subject or message is currently accepted. Suggest adding pydantic constraints (min_length=1, max_length reasonable e.g. 200/5000) to guard against abuse."},
+      {"endpoint": "POST /api/tickets/{id}/reply", "issue": "TicketReply.body has no min_length — empty replies are accepted. Add min_length=1."},
+      {"endpoint": "POST /api/tickets/{id}/close", "issue": "Idempotency: closing an already-closed ticket returns 200 and re-updates updated_at. Also, replying on a closed ticket is still allowed and re-opens it (or sets it to 'answered' if admin). Consider blocking replies/close on already-closed tickets, or documenting this reopen behavior explicitly."},
+      {"endpoint": "GET /api/admin/tickets", "issue": "?status accepts arbitrary values (e.g., ?status=foo) and returns [] silently instead of 400 for an invalid enum. Low impact but worth validating."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_tickets.py",
+    "/app/test_reports/pytest/iteration_7_tickets.xml",
+    "/app/test_reports/pytest/iteration_7_full.xml"
+  ],
+  "action_items": [
+    "(Optional / hardening) Add pydantic min_length=1 (and reasonable max_length) to TicketCreate.subject/message and TicketReply.body (server.py:224-230) so empty strings are 422.",
+    "(Optional) Reject replies on already-closed tickets (or explicitly document that admin/artist reply re-opens/re-answers a closed ticket).",
+    "(Optional) Validate ?status query param on /api/admin/tickets against enum {open, answered, closed} — currently unknown values silently return [].",
+    "(Ongoing tech debt) Split server.py (1453 lines) into focused routers (auth/payments, paintings, uploads, catalog/exports, admin, notifications, tickets).",
+    "(From iteration 6, still open — optional) Move TestArtistStats::test_stats into TestPaintings class OR make it create its own painting up-front, so the full suite is green under pytest-xdist parallel mode too. Under sequential run it's 104/104."
+  ],
+  "critical_code_review_comments": [
+    "POST /api/tickets correctly gates on require_artist and stores artist_id/name/email + initial message with sender='artist' (server.py:979-1010). ObjectId is popped before returning. Both artist confirmation email and admin OWNER_EMAIL alert are fired via send_email_async (best-effort) — verified registration/creation still returns 200 even if email backend fails.",
+    "GET /api/tickets/{id} correctly returns 404 for unknown id, 403 for other artist, and allows admin OR owning artist (server.py:1019-1026). Uses {_id:0} projection.",
+    "POST /api/tickets/{id}/reply auto-detects role from JWT (server.py:1034-1044). Admin path sets status='answered', last_sender='admin', invokes push_notification for the owning artist (title 'Support reply') AND sends reply email to artist. Artist path sets status='open', last_sender='artist', and notifies OWNER_EMAIL — matches spec.",
+    "POST /api/tickets/{id}/close correctly allows owner OR admin (server.py:1070-1078). Note: does not block reopens via subsequent reply — see minor issue.",
+    "GET /api/admin/tickets applies ?status filter as a simple dict match (server.py:1082-1087); no enum validation — see minor issue.",
+    "_build_tickets_excel (server.py:1404-1426) writes exactly the spec header and emits one row per message (index starts at 1); if a ticket has zero messages it still emits a single empty-message row for visibility. Column widths set. openpyxl output is a valid xlsx.",
+    "/api/admin/stats correctly computes open_tickets = status in {open, answered} and unanswered_tickets = status == 'open' (server.py:1114-1115). Both are ints. /api/artist/stats mirrors open_tickets scoped to the artist (server.py:1099).",
+    "POST /api/auth/register — welcome email + OWNER_EMAIL admin notification are dispatched via send_email_async which internally catches exceptions (best-effort). Verified: registration returns 200 token+user regardless of email outcome.",
+    "MongoDB _id leakage: all ticket endpoints use {_id:0} projection consistently OR pop('_id',None) after insert_one (server.py:993-994). Verified via assertion in test_create_returns_open_ticket_with_first_message."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_tickets.py (NEW — 23 tests covering create/list/get/reply/close/admin-list/export/stats/registration non-blocking)"
+  ],
+  "success_rate": {
+    "backend": "100% (23/23 new ticket tests + 81/81 regression = 104/104 sequential; xdist not re-tested this iteration due to pre-existing TestArtistStats flakiness documented in iteration 6)",
+    "frontend": "not tested (backend-only request)"
+  },
+  "seed_data_creation": "Reuses conftest.py session-scoped fixtures (paid TEST artist force-activated in Mongo; admin token). Adds a module-scoped 'second_artist' (registered fresh, unpaid) for 403 cross-artist checks — tickets can be created without payment so no activation needed. Adds a module-scoped 'ticket_created' fixture producing one canonical ticket used by list/get/reply tests. Every close/export/admin-filter test creates its own throwaway ticket to remain self-contained. All test data prefixed TEST_ / tkt2 / admfilter / export / close / regmail for identification.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Ticket system is fully wired: db.tickets holds embedded messages array; reply endpoint auto-detects role. Admin ticket export is a valid xlsx with header [Ticket ID, Artist Name, Artist Email, Subject, Status, Created, Last Updated, Message #, Sender, Message, Message Time] and one row per message. Admin stats now returns open_tickets + unanswered_tickets; artist stats returns open_tickets. Registration is 200 regardless of email backend (best-effort). All emails go via send_email_async which is exception-safe. For cross-artist 403 checks, second_artist fixture registers a fresh artist (no payment needed). For LIVE Razorpay, still cannot automate a successful payment — use the artist_ctx fixture that force-activates via direct Mongo update. Under pytest-xdist a pre-existing flakiness exists in TestArtistStats::test_stats (iteration 6 note); run sequentially with `-o addopts=''` for a clean 104/104.",
+  "rca_of_issue": "N/A — no iteration-7 bugs found. All ticket + stats + Excel export flows behave per spec. Minor hardening items listed under backend_issues.minor."
+}

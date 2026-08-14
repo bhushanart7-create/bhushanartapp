@@ -102,9 +102,9 @@ export default function ArtistDashboard() {
             <Feather name="grid" size={20} color={theme.colors.brand} />
             <Text style={styles.actionText}>My Paintings</Text>
           </Pressable>
-          <Pressable testID="quick-profile" style={styles.actionCard} onPress={() => router.push("/artist/profile")}>
-            <Feather name="user" size={20} color={theme.colors.brand} />
-            <Text style={styles.actionText}>My Profile</Text>
+          <Pressable testID="quick-support" style={styles.actionCard} onPress={() => router.push("/artist/support")}>
+            <Feather name="help-circle" size={20} color={theme.colors.brand} />
+            <Text style={styles.actionText}>Support</Text>
           </Pressable>
         </View>
 

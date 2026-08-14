@@ -36,11 +36,13 @@ export default function AdminDashboard() {
     { label: "Pending Review", value: stats?.pending_paintings, icon: "eye", color: theme.colors.warning },
     { label: "Approved", value: stats?.approved_paintings, icon: "thumbs-up", color: theme.colors.success },
     { label: "Rejected", value: stats?.rejected_paintings, icon: "x-circle", color: theme.colors.error },
+    { label: "Open Tickets", value: stats?.open_tickets, icon: "message-circle", color: theme.colors.warning },
   ];
 
   const nav = [
     { label: "Manage Artists", desc: "View, search & filter artists", icon: "users", route: "/admin/artists" },
     { label: "Paintings", desc: "Review & approve submissions", icon: "image", route: "/admin/paintings", badge: stats?.pending_paintings },
+    { label: "Support Tickets", desc: "Reply to artist queries", icon: "message-square", route: "/admin/tickets", badge: stats?.unanswered_tickets },
     { label: "Payments", desc: "Track registration payments", icon: "credit-card", route: "/admin/payments" },
     { label: "Excel Reports", desc: "Generate & download reports", icon: "file-text", route: "/admin/reports" },
   ];

@@ -221,6 +221,15 @@ class ProfileUpdate(BaseModel):
     profile_photo_path: Optional[str] = None
 
 
+class TicketCreate(BaseModel):
+    subject: str = Field(min_length=1, max_length=200)
+    message: str = Field(min_length=1, max_length=4000)
+
+
+class TicketReply(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+
+
 # ----- Email (Emergent managed Resend) -----
 def _send_email_sync(to: str, subject: str, html: str) -> Optional[str]:
     """Server-side templated email. `html` is built from fixed templates only."""
@@ -517,6 +526,17 @@ async def register(req: RegisterRequest):
     ])
     await send_email_async(req.email, "Welcome to Bhushan Art — complete your registration", welcome)
 
+    # Notify admin of new artist registration
+    admin_html = _email_shell("New Artist Registered", [
+        f"A new artist has registered on Bhushan Art.",
+        f"Name: {escape(req.full_name)}",
+        f"Email: {escape(req.email)}",
+        f"Mobile: {escape(req.mobile)}",
+        f"City: {escape(req.city)}, {escape(req.state)} - {escape(req.pincode)}",
+        "Payment is pending until they complete the ₹499 registration fee.",
+    ], accent="#4A6C7B")
+    await send_email_async(OWNER_EMAIL, f"New artist registered: {req.full_name}", admin_html)
+
     return {"token": token, "user": doc}
 
 
@@ -745,7 +765,7 @@ async def _activate_artist_paid(artist_id: str, payment_id: str, order_ref: str)
     await push_notification(artist_id, "Payment successful",
                             f"Your ₹{REGISTRATION_FEE} registration payment was received. Your account is now active.",
                             kind="success")
-    artist = await db.artists.find_one({"user_id": artist_id}, {"_id": 0, "email": 1, "full_name": 1})
+    artist = await db.artists.find_one({"user_id": artist_id}, {"_id": 0, "email": 1, "full_name": 1, "mobile": 1})
     if artist:
         html = _email_shell("Welcome to Bhushan Art!", [
             f"Hi {escape(artist.get('full_name',''))}, your registration payment of ₹{REGISTRATION_FEE} was received successfully.",
@@ -753,6 +773,16 @@ async def _activate_artist_paid(artist_id: str, payment_id: str, order_ref: str)
             f"Payment ID: {escape(payment_id)}",
         ])
         await send_email_async(artist.get("email"), "Your Bhushan Art registration is confirmed", html)
+
+        # Notify admin of payment received
+        admin_html = _email_shell("Payment Received", [
+            f"₹{REGISTRATION_FEE} registration payment received.",
+            f"Artist: {escape(artist.get('full_name',''))}",
+            f"Email: {escape(artist.get('email',''))}",
+            f"Mobile: {escape(artist.get('mobile',''))}",
+            f"Payment ID: {escape(payment_id)}",
+        ], accent="#3E7755")
+        await send_email_async(OWNER_EMAIL, f"Payment received: {artist.get('full_name','')} (₹{REGISTRATION_FEE})", admin_html)
 
 
 @api.post("/payment/create-link")
@@ -941,6 +971,124 @@ async def mark_read(user=Depends(require_artist)):
     return {"ok": True}
 
 
+# ---- Support Tickets (artist <-> admin chat) ----
+def _ticket_msg(sender: str, body: str) -> dict:
+    return {"sender": sender, "body": body, "created_at": iso(now_utc())}
+
+
+@api.post("/tickets")
+async def create_ticket(req: TicketCreate, user=Depends(require_artist)):
+    ticket = {
+        "ticket_id": str(uuid.uuid4()),
+        "artist_id": user["user_id"],
+        "artist_name": user["full_name"],
+        "artist_email": user["email"],
+        "subject": req.subject,
+        "status": "open",              # open | answered | closed
+        "last_sender": "artist",
+        "messages": [_ticket_msg("artist", req.message)],
+        "created_at": iso(now_utc()),
+        "updated_at": iso(now_utc()),
+    }
+    await db.tickets.insert_one(ticket)
+    ticket.pop("_id", None)
+
+    # Confirm to artist + alert admin
+    await send_email_async(user.get("email"), f"We received your query: {req.subject}",
+                           _email_shell("Query Received", [
+                               f"Hi {escape(user['full_name'])}, we've received your query and will reply soon.",
+                               f"Subject: {escape(req.subject)}",
+                               f"Your message: {escape(req.message)}",
+                           ], accent="#4A6C7B"))
+    await send_email_async(OWNER_EMAIL, f"New support query from {user['full_name']}: {req.subject}",
+                           _email_shell("New Support Query", [
+                               f"Artist: {escape(user['full_name'])} ({escape(user['email'])})",
+                               f"Subject: {escape(req.subject)}",
+                               f"Message: {escape(req.message)}",
+                               "Open the admin app to reply.",
+                           ], accent="#4A6C7B"))
+    return ticket
+
+
+@api.get("/tickets")
+async def my_tickets(user=Depends(require_artist)):
+    items = await db.tickets.find({"artist_id": user["user_id"]}, {"_id": 0}).sort("updated_at", -1).to_list(500)
+    return items
+
+
+@api.get("/tickets/{ticket_id}")
+async def get_ticket(ticket_id: str, user=Depends(get_current)):
+    t = await db.tickets.find_one({"ticket_id": ticket_id}, {"_id": 0})
+    if not t:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    if user["role"] != "admin" and t["artist_id"] != user["user_id"]:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    return t
+
+
+@api.post("/tickets/{ticket_id}/reply")
+async def reply_ticket(ticket_id: str, req: TicketReply, user=Depends(get_current)):
+    t = await db.tickets.find_one({"ticket_id": ticket_id})
+    if not t:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    is_admin = user["role"] == "admin"
+    if not is_admin and t["artist_id"] != user["user_id"]:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    if t.get("status") == "closed":
+        raise HTTPException(status_code=400, detail="This conversation is closed")
+
+    sender = "admin" if is_admin else "artist"
+    new_status = "answered" if is_admin else "open"
+    await db.tickets.update_one(
+        {"ticket_id": ticket_id},
+        {"$push": {"messages": _ticket_msg(sender, req.body)},
+         "$set": {"status": new_status, "last_sender": sender, "updated_at": iso(now_utc())}},
+    )
+
+    if is_admin:
+        # Notify artist in-app + email
+        await push_notification(t["artist_id"], "Support reply",
+                                f'Bhushan Art replied to your query: "{t["subject"]}".', kind="info")
+        await send_email_async(t.get("artist_email"), f'Reply to your query: {t["subject"]}',
+                               _email_shell("You have a reply", [
+                                   f"Hi {escape(t.get('artist_name',''))}, our team replied to your query.",
+                                   f"Subject: {escape(t['subject'])}",
+                                   f"Reply: {escape(req.body)}",
+                                   "Open the app to view the full conversation.",
+                               ]))
+    else:
+        # Notify admin of artist follow-up
+        await send_email_async(OWNER_EMAIL, f'New message on ticket: {t["subject"]}',
+                               _email_shell("Artist replied", [
+                                   f"Artist: {escape(t.get('artist_name',''))} ({escape(t.get('artist_email',''))})",
+                                   f"Subject: {escape(t['subject'])}",
+                                   f"Message: {escape(req.body)}",
+                               ], accent="#4A6C7B"))
+
+    updated = await db.tickets.find_one({"ticket_id": ticket_id}, {"_id": 0})
+    return updated
+
+
+@api.post("/tickets/{ticket_id}/close")
+async def close_ticket(ticket_id: str, user=Depends(get_current)):
+    t = await db.tickets.find_one({"ticket_id": ticket_id})
+    if not t:
+        raise HTTPException(status_code=404, detail="Ticket not found")
+    if user["role"] != "admin" and t["artist_id"] != user["user_id"]:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    await db.tickets.update_one({"ticket_id": ticket_id}, {"$set": {"status": "closed", "updated_at": iso(now_utc())}})
+    return {"ok": True}
+
+
+@api.get("/admin/tickets")
+async def admin_list_tickets(status: Optional[str] = None, _=Depends(require_admin)):
+    q: dict = {}
+    if status:
+        q["status"] = status
+    items = await db.tickets.find(q, {"_id": 0}).sort("updated_at", -1).to_list(1000)
+    return items
+
+
 # ---- Artist Dashboard Stats ----
 @api.get("/artist/stats")
 async def artist_stats(user=Depends(require_artist)):
@@ -950,7 +1098,9 @@ async def artist_stats(user=Depends(require_artist)):
     pending = await db.paintings.count_documents({"artist_id": artist_id, "status": "pending"})
     rejected = await db.paintings.count_documents({"artist_id": artist_id, "status": "rejected"})
     unread = await db.notifications.count_documents({"artist_id": artist_id, "read": False})
-    return {"total": total, "approved": approved, "pending": pending, "rejected": rejected, "unread_notifications": unread}
+    open_tickets = await db.tickets.count_documents({"artist_id": artist_id, "status": {"$in": ["open", "answered"]}})
+    return {"total": total, "approved": approved, "pending": pending, "rejected": rejected,
+            "unread_notifications": unread, "open_tickets": open_tickets}
 
 
 # ============ ADMIN ============
@@ -963,6 +1113,8 @@ async def admin_stats(_=Depends(require_admin)):
     pending_p = await db.paintings.count_documents({"status": "pending"})
     approved_p = await db.paintings.count_documents({"status": "approved"})
     rejected_p = await db.paintings.count_documents({"status": "rejected"})
+    open_tickets = await db.tickets.count_documents({"status": {"$in": ["open", "answered"]}})
+    unanswered_tickets = await db.tickets.count_documents({"status": "open"})
     return {
         "total_artists": total_artists,
         "paid_registrations": paid,
@@ -971,6 +1123,8 @@ async def admin_stats(_=Depends(require_admin)):
         "pending_paintings": pending_p,
         "approved_paintings": approved_p,
         "rejected_paintings": rejected_p,
+        "open_tickets": open_tickets,
+        "unanswered_tickets": unanswered_tickets,
     }
 
 
@@ -1244,6 +1398,41 @@ async def export_catalog(request: Request, artist_id: Optional[str] = None, publ
     base_url = _resolve_base(public_base, request)
     data = await run_in_threadpool(_build_catalog_excel, artists, paintings_by_artist, base_url)
     fname = f"bhushanart_catalog_{now_utc().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return StreamingResponse(io.BytesIO(data),
+                             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+def _build_tickets_excel(tickets) -> bytes:
+    from openpyxl.utils import get_column_letter
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Support Tickets"
+    ws.append(["Ticket ID", "Artist Name", "Artist Email", "Subject", "Status",
+               "Created", "Last Updated", "Message #", "Sender", "Message", "Message Time"])
+    for t in tickets:
+        msgs = t.get("messages", []) or []
+        if not msgs:
+            ws.append([t.get("ticket_id", ""), t.get("artist_name", ""), t.get("artist_email", ""),
+                       t.get("subject", ""), t.get("status", ""), t.get("created_at", ""),
+                       t.get("updated_at", ""), "", "", "", ""])
+        for i, m in enumerate(msgs, start=1):
+            ws.append([t.get("ticket_id", ""), t.get("artist_name", ""), t.get("artist_email", ""),
+                       t.get("subject", ""), t.get("status", ""), t.get("created_at", ""),
+                       t.get("updated_at", ""), i, m.get("sender", ""), m.get("body", ""), m.get("created_at", "")])
+    for i in range(1, ws.max_column + 1):
+        ws.column_dimensions[get_column_letter(i)].width = 22
+    ws.column_dimensions[get_column_letter(10)].width = 50
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+@api.get("/admin/export/tickets")
+async def export_tickets(_=Depends(require_admin)):
+    tickets = await db.tickets.find({}, {"_id": 0}).sort("updated_at", -1).to_list(5000)
+    data = await run_in_threadpool(_build_tickets_excel, tickets)
+    fname = f"bhushanart_tickets_{now_utc().strftime('%Y%m%d_%H%M%S')}.xlsx"
     return StreamingResponse(io.BytesIO(data),
                              media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": f'attachment; filename="{fname}"'})
