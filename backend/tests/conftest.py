@@ -53,7 +53,7 @@ def artist_ctx(api_client, mongo_db):
     payload = {
         "full_name": "TEST Artist",
         "email": email,
-        "mobile": "9999999999",
+        "mobile": "9876543210",
         "password": "pass1234",
         "bio": "Test bio",
         "pickup_address": "123 Test St",
@@ -102,7 +102,7 @@ def unpaid_artist_ctx(api_client):
     payload = {
         "full_name": "TEST Unpaid",
         "email": email,
-        "mobile": "8888888888",
+        "mobile": "9812345670",
         "password": "pass1234",
         "pickup_address": "456 Test",
         "city": "Delhi",

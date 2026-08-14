@@ -39,7 +39,17 @@ Mobile app for artists to register, pay a ₹499 registration fee (Razorpay), up
 - P2: Registration-date filter on admin artists; painting-status filter on artist list export
 
 ## Next Tasks
-- Offer real Razorpay + email notifications as next features on user request
+- Offer catalog fields + multi-image/video upload as next features on user request
+
+### Iteration 4 — Fix Razorpay web-domain error via Payment Links (2026-08-14)
+- BUG: Razorpay LIVE payments failed with "web domain paint-submit.preview.emergentagent.com not registered" because the WebView web-checkout was served from a non-whitelisted domain.
+- FIX: switched to **Razorpay Payment Links** — the checkout page is hosted on Razorpay's own domain (rzp.io/razorpay.com), so no customer-domain whitelisting is required. Works identically in Expo Go, web, and Play Store builds.
+  - `POST /api/payment/create-link?public_base=` creates a Razorpay payment link (₹499 = 49900 paise) with customer prefill + callback_url; reuses an existing unpaid link; auto-detects if already paid.
+  - `GET /api/payment/link-status` authoritatively checks status with Razorpay server-side and activates the artist (idempotent) → notification + confirmation email.
+  - `GET /api/payment/link-callback` verifies the Razorpay payment-link HMAC signature, activates, and returns an HTML page that postMessages success to the WebView.
+  - Frontend opens the `short_url` (rzp.io) in a WebView and polls `link-status` every 4s; on paid → dashboard.
+- Legacy `/payment/create-order`, `/payment/checkout`, `/payment/verify` retained but the app now uses Payment Links.
+- NOTE for user: native Razorpay SDK was intentionally NOT added — it lacks stable New Architecture support (Expo SDK 54 forces new arch via Reanimated 4), so it would risk breaking the EAS build. Payment Links is the robust, build-safe solution.
 
 ### Iteration 3 — Downloadable Excel image/video URLs + Marketplace Catalog (2026-08-14)
 - FIX (user bug): painting/artist image URLs in Excel were behind auth and not downloadable.

@@ -1,12 +1,12 @@
-import React, { useState } from "react";
-import { View, Text, StyleSheet, Pressable, ActivityIndicator, ScrollView, Modal, Platform } from "react-native";
+import React, { useState, useEffect, useRef } from "react";
+import { View, Text, StyleSheet, Pressable, ActivityIndicator, ScrollView, Modal } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
 import { useRouter } from "expo-router";
 import { useAuth } from "@/src/auth";
 import { theme, serifFont } from "@/src/theme";
-import { api, API_BASE, getToken } from "@/src/api";
+import { api } from "@/src/api";
 import { Logo } from "@/src/Logo";
 
 export default function Payment() {
@@ -17,15 +17,54 @@ export default function Payment() {
   const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null);
   const [verifying, setVerifying] = useState(false);
   const [success, setSuccess] = useState(false);
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const stopPolling = () => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+  };
+
+  useEffect(() => () => stopPolling(), []);
+
+  const onPaid = async () => {
+    stopPolling();
+    setCheckoutUrl(null);
+    setVerifying(false);
+    setSuccess(true);
+    await refresh();
+    setTimeout(() => router.replace("/artist/dashboard"), 900);
+  };
+
+  const checkStatus = async () => {
+    try {
+      const res = await api<{ status: string }>("/payment/link-status");
+      if (res.status === "paid") {
+        await onPaid();
+      }
+    } catch {
+      // keep polling
+    }
+  };
 
   const startPayment = async () => {
     setLoading(true);
     setError(null);
     try {
-      // Ensure an order exists on the backend
-      await api("/payment/create-order", { method: "POST" });
-      const token = await getToken();
-      setCheckoutUrl(`${API_BASE}/payment/checkout?token=${encodeURIComponent(token || "")}`);
+      const base = (process.env.EXPO_PUBLIC_BACKEND_URL || "").replace(/\/$/, "");
+      const res = await api<{ status: string; short_url: string }>(
+        `/payment/create-link?public_base=${encodeURIComponent(base)}`,
+        { method: "POST" },
+      );
+      if (res.status === "paid") {
+        await onPaid();
+        return;
+      }
+      setCheckoutUrl(res.short_url);
+      // Poll backend which verifies with Razorpay server-side
+      stopPolling();
+      pollRef.current = setInterval(checkStatus, 4000);
     } catch (e: any) {
       setError(e.message || "Could not start payment");
     } finally {
@@ -36,37 +75,18 @@ export default function Payment() {
   const handleMessage = async (raw: string) => {
     let data: any = null;
     try { data = JSON.parse(raw); } catch { return; }
-
-    if (data.event === "dismiss") {
-      setCheckoutUrl(null);
-      return;
-    }
-    if (data.event === "failed") {
-      setCheckoutUrl(null);
-      setError(data.description || "Payment failed. Please try again.");
-      return;
-    }
     if (data.event === "success") {
-      setCheckoutUrl(null);
       setVerifying(true);
-      try {
-        await api("/payment/verify", {
-          method: "POST",
-          body: JSON.stringify({
-            razorpay_order_id: data.razorpay_order_id,
-            razorpay_payment_id: data.razorpay_payment_id,
-            razorpay_signature: data.razorpay_signature,
-          }),
-        });
-        await refresh();
-        setSuccess(true);
-        setTimeout(() => router.replace("/artist/dashboard"), 900);
-      } catch (e: any) {
-        setError(e.message || "Payment verification failed. Contact support.");
-      } finally {
-        setVerifying(false);
-      }
+      await checkStatus();
     }
+  };
+
+  const closeCheckout = async () => {
+    setCheckoutUrl(null);
+    setVerifying(true);
+    // One final check in case payment completed just before closing
+    await checkStatus();
+    setVerifying(false);
   };
 
   return (
@@ -97,11 +117,17 @@ export default function Payment() {
         <View style={styles.info}>
           <Feather name="shield" size={14} color={theme.colors.info} />
           <Text style={styles.infoText}>
-            Payment is processed securely by Razorpay and verified on our servers before activating your account.
+            Payment is processed on Razorpay&apos;s secure page and verified on our servers before your account is activated.
           </Text>
         </View>
 
         {error && <Text testID="pay-error" style={styles.error}>{error}</Text>}
+        {verifying && !success && (
+          <View style={styles.verifyBox} testID="pay-verifying">
+            <ActivityIndicator color={theme.colors.info} />
+            <Text style={styles.verifyText}>Confirming your payment…</Text>
+          </View>
+        )}
         {success && (
           <View style={styles.successBox} testID="pay-success">
             <Feather name="check-circle" size={18} color={theme.colors.success} />
@@ -128,10 +154,10 @@ export default function Payment() {
         </Pressable>
       </ScrollView>
 
-      <Modal visible={!!checkoutUrl} animationType="slide" onRequestClose={() => setCheckoutUrl(null)}>
+      <Modal visible={!!checkoutUrl} animationType="slide" onRequestClose={closeCheckout}>
         <SafeAreaView style={styles.webRoot} edges={["top", "bottom"]}>
           <View style={styles.webHeader}>
-            <Pressable testID="close-checkout" onPress={() => setCheckoutUrl(null)} hitSlop={10}>
+            <Pressable testID="close-checkout" onPress={closeCheckout} hitSlop={10}>
               <Feather name="x" size={24} color={theme.colors.onSurface} />
             </Pressable>
             <Text style={styles.webTitle}>Secure Checkout</Text>
@@ -142,6 +168,11 @@ export default function Payment() {
               testID="razorpay-webview"
               source={{ uri: checkoutUrl }}
               onMessage={(e) => handleMessage(e.nativeEvent.data)}
+              onNavigationStateChange={(nav) => {
+                if (nav.url && nav.url.includes("/api/payment/link-callback")) {
+                  checkStatus();
+                }
+              }}
               javaScriptEnabled
               domStorageEnabled
               startInLoadingState
@@ -175,6 +206,8 @@ const styles = StyleSheet.create({
   info: { flexDirection: "row", gap: theme.spacing.sm, marginTop: theme.spacing.lg, padding: theme.spacing.md, backgroundColor: "#F0F5F7", borderRadius: theme.radius.sm },
   infoText: { flex: 1, color: theme.colors.info, fontSize: 12, lineHeight: 18 },
   error: { color: theme.colors.error, marginTop: theme.spacing.lg, fontSize: 13 },
+  verifyBox: { flexDirection: "row", gap: theme.spacing.sm, backgroundColor: "#F0F5F7", padding: theme.spacing.md, borderRadius: theme.radius.sm, marginTop: theme.spacing.lg, alignItems: "center" },
+  verifyText: { color: theme.colors.info, fontWeight: "500" },
   successBox: { flexDirection: "row", gap: theme.spacing.sm, backgroundColor: "#E8F1EC", padding: theme.spacing.md, borderRadius: theme.radius.sm, marginTop: theme.spacing.lg, alignItems: "center" },
   successText: { color: theme.colors.success, fontWeight: "500" },
   cta: { height: 56, borderRadius: theme.radius.md, backgroundColor: theme.colors.brandPrimary, alignItems: "center", justifyContent: "center", marginTop: theme.spacing.xl, flexDirection: "row", gap: theme.spacing.sm },

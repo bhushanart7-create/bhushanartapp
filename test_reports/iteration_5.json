@@ -1,0 +1,49 @@
+{
+  "summary": "Iteration 5 — Razorpay PAYMENT LINKS backend verification (LIVE keys). Added /app/backend/tests/test_payment_links.py with 15 targeted tests covering the three new endpoints (POST /api/payment/create-link, GET /api/payment/link-status, GET /api/payment/link-callback), payment gating (unpaid -> 402), fresh-registration defaults (payment_status='pending', is_active=false), and RBAC (unauth 401, admin 403 on artist-only endpoints). Result: 15/15 pass. Regression: 53/53 pass (test_artis_backend.py + test_public_files_and_exports.py) — everything from iterations 3 & 4 still green. TOTAL: 68/68 backend tests pass. Key confirmations for this iteration: (1) create-link hits LIVE Razorpay Orders API and returns short_url starting with 'https://rzp.io/' and link_id starting with 'plink_'; (2) calling create-link twice reuses the same unpaid link (verified same link_id + same short_url on second call); (3) link-status returns {status:'created'} for an unpaid link and DOES NOT activate the artist in DB (verified by re-reading the artist doc from Mongo after the call — payment_status still 'pending', is_active still false); (4) link-status returns {status:'paid'} for an artist already activated in DB, and {status:'none'} when the artist has no link yet; (5) link-callback always returns text/html and NEVER 500s — tested with no params, only partial params, invalid signature, and a *valid* HMAC signature for status='cancelled' — in every case the artist was NOT activated in the DB. HMAC verification is correctly gated on razorpay_payment_link_status=='paid' (see server.py:804). Also uncovered and fixed a fixture-config issue: conftest.py used mobile numbers with recurring digits (9999999999, 8888888888) which Razorpay live rejects with 'Recurring digits in customer contact are disallowed' — updated to varied valid numbers so live Razorpay accepts them.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/auth/register", "issue": "No validation of mobile format at registration. Razorpay LIVE rejects mobiles with all-same or many-recurring digits (e.g. 9999999999, 8888888888) with 'Recurring digits in customer contact are disallowed', which then surfaces to the user only when they try create-link — the endpoint returns HTTPException 502 'Could not create payment link' (server.py:288). Real user impact: someone types a placeholder mobile, gets past register, then payment fails opaquely. Recommend: validate mobile at register OR catch Razorpay 'Recurring digits' error and return 400 with a clear message pointing to the mobile field."},
+      {"endpoint": "POST /api/payment/create-link", "issue": "When Razorpay returns any 4xx (bad customer data, etc.), backend raises 502 with a generic 'Could not create payment link'. The upstream Razorpay 'description' should be surfaced (or at least logged with the artist_id) so the frontend can show a field-specific error."},
+      {"endpoint": "server.py", "issue": "File is 1202 lines — above the 700-line threshold. Should be split into routers (payments, exports, public files, admin, artist)."},
+      {"endpoint": "POST /api/payment/create-order (legacy)", "issue": "Old create-order/verify/checkout endpoints still exist alongside the new payment-links flow (server.py:521+). If the UI has fully migrated to payment links, consider removing or feature-flagging the legacy WebView checkout endpoints to reduce attack surface and dead code."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_payment_links.py",
+    "/app/backend/tests/test_artis_backend.py",
+    "/app/backend/tests/test_public_files_and_exports.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/iteration_5_links.xml",
+    "/app/test_reports/pytest/iteration_5_regression.xml"
+  ],
+  "action_items": [
+    "Consider adding mobile-number validation at /api/auth/register (10-digit Indian mobile, not all-same-digit, not all-recurring) so users don't get stuck at Razorpay payment link creation later.",
+    "Improve error UX on POST /api/payment/create-link: catch Razorpay 4xx (esp. 'Recurring digits in customer contact are disallowed') and return HTTP 400 with the human-readable description instead of 502 'Could not create payment link'. The frontend can then show a field-level error.",
+    "If frontend has fully switched to Payment Links UI (app/auth/payment.tsx uses short_url in a WebView pointing at rzp.io), consider removing the legacy /api/payment/create-order, /api/payment/verify, /api/payment/checkout endpoints to reduce dead code.",
+    "Ongoing tech debt: split server.py (1202 lines) into focused routers (payments, exports, public_files, admin, artist)."
+  ],
+  "critical_code_review_comments": [
+    "link-callback signature check is correct: uses hmac.compare_digest (constant-time) on 'link_id|reference_id|status|payment_id' with RAZORPAY_KEY_SECRET, AND additionally gates activation on razorpay_payment_link_status=='paid' (server.py:804) — so even a valid HMAC for a cancelled/expired link cannot activate. Verified end-to-end by test_callback_valid_hmac_but_status_not_paid_no_activate.",
+    "link-callback always returns 200 text/html even for missing/partial params — verified by test_callback_no_params_returns_html_no_500 and test_callback_partial_params_no_500. No unhandled exceptions.",
+    "create-link reuse logic (server.py:720-734) correctly re-queries Razorpay live on each reuse to detect out-of-band paid state (if the user paid via a different device and refreshes). Good defensive design.",
+    "link-status (server.py:767) short-circuits to 'paid' if the DB already says paid+active (avoids unnecessary Razorpay call), then queries live if not — correct and rate-limit friendly.",
+    "REGISTRATION_AMOUNT_PAISE = 49900 hardcoded from REGISTRATION_FEE=499 — consistent with iteration_4."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_payment_links.py (new: 15 tests for create-link, link-status, link-callback, gating, defaults, RBAC)",
+    "/app/backend/tests/conftest.py (fixture mobile numbers changed from '9999999999'/'8888888888' to varied non-recurring '9876543210'/'9812345670' so LIVE Razorpay accepts them)"
+  ],
+  "success_rate": {"backend": "100% (15/15 new payment-link tests + 53/53 regression = 68/68)", "frontend": "not tested (backend-only request)"},
+  "seed_data_creation": "Reuses existing conftest.py session-scoped fixtures (paid TEST artist activated via direct MongoDB write, unpaid TEST artist registered but NOT activated). Each test that needs a fresh unpaid artist (link-status 'none', fresh registration defaults) registers a new TEST_ prefixed artist with a varied valid mobile.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Payment Links flow is verified end-to-end at the API level with LIVE Razorpay. The only path NOT automatable is the actual successful payment (needs a real card/UPI on the rzp.io page). If you need to test post-payment activation logic without a real payment, either: (a) use the artist_ctx fixture which force-activates via direct Mongo update, or (b) manually flip mongo db.artists {payment_status:'paid', is_active:true} for a specific TEST_ user. Do NOT attempt real payments. Also note: conftest mobile numbers were changed to varied non-recurring digits — if you re-add fixtures with recurring digits Razorpay will 400 the create-link call.",
+  "rca_of_issue": "Iteration-4 bug was: WebView checkout was served from paint-submit.preview.emergentagent.com which was not whitelisted with Razorpay, causing LIVE payments to fail with 'web domain ... not registered'. Iteration-5 fix (in code): switched to Razorpay Payment Links — checkout is now hosted on rzp.io (Razorpay's own domain), so no customer domain whitelist is needed. Verified: POST /api/payment/create-link returns short_url like 'https://rzp.io/rzp/xxxxx' and link_id like 'plink_xxx'. The link-callback endpoint (which Razorpay redirects to after payment) is served from the app's own public host (paint-submit.preview.emergentagent.com) and correctly validates HMAC + payment_link_status=='paid' before activating. The activation path is safe against forged/replayed signatures (test_callback_invalid_signature_does_not_activate and test_callback_valid_hmac_but_status_not_paid_no_activate both confirm no false activation)."
+}

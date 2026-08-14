@@ -261,6 +261,52 @@ def _razorpay_create_order(amount_paise: int, receipt: str, notes: dict) -> dict
     return r.json()
 
 
+def _razorpay_create_payment_link(amount_paise: int, customer: dict, notes: dict,
+                                  callback_url: str, reference_id: str) -> dict:
+    payload = {
+        "amount": amount_paise,
+        "currency": "INR",
+        "accept_partial": False,
+        "reference_id": reference_id,
+        "description": "Bhushan Art - Artist Registration Fee",
+        "customer": customer,
+        "notify": {"sms": False, "email": False},
+        "reminder_enable": False,
+        "notes": notes,
+    }
+    if callback_url:
+        payload["callback_url"] = callback_url
+        payload["callback_method"] = "get"
+    r = requests.post(
+        f"{RAZORPAY_API}/payment_links",
+        auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET),
+        json=payload,
+        timeout=20,
+    )
+    if r.status_code >= 400:
+        logger.error(f"Razorpay payment link failed: {r.status_code} {r.text}")
+        detail = "Could not create payment link"
+        try:
+            err = r.json().get("error", {})
+            if err.get("description"):
+                detail = err["description"]
+        except Exception:
+            pass
+        raise HTTPException(status_code=400 if r.status_code < 500 else 502, detail=detail)
+    return r.json()
+
+
+def _razorpay_get_payment_link(link_id: str) -> dict:
+    r = requests.get(
+        f"{RAZORPAY_API}/payment_links/{link_id}",
+        auth=(RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET),
+        timeout=20,
+    )
+    if r.status_code >= 400:
+        raise HTTPException(status_code=502, detail="Could not fetch payment link status")
+    return r.json()
+
+
 def _razorpay_get_payment(payment_id: str) -> dict:
     r = requests.get(
         f"{RAZORPAY_API}/payments/{payment_id}",
@@ -648,7 +694,137 @@ async def payment_status(user=Depends(require_artist)):
     return {"payment_status": user.get("payment_status", "pending"), "is_active": user.get("is_active", False), "payments": payments}
 
 
-# ---- Paintings ----
+# ---- Payment Links (Razorpay-hosted checkout — no web-domain whitelisting needed) ----
+async def _activate_artist_paid(artist_id: str, payment_id: str, order_ref: str):
+    """Idempotent activation + notify + email."""
+    updated = await db.payments.find_one_and_update(
+        {"artist_id": artist_id, "link_id": order_ref, "status": {"$ne": "success"}},
+        {"$set": {"status": "success", "payment_id": payment_id, "paid_at": iso(now_utc())}},
+    )
+    if not updated:
+        return  # already processed
+    await db.artists.update_one(
+        {"user_id": artist_id},
+        {"$set": {"payment_status": "paid", "is_active": True,
+                  "payment_id": payment_id, "order_id": order_ref, "amount_paid": REGISTRATION_FEE}},
+    )
+    await push_notification(artist_id, "Payment successful",
+                            f"Your ₹{REGISTRATION_FEE} registration payment was received. Your account is now active.",
+                            kind="success")
+    artist = await db.artists.find_one({"user_id": artist_id}, {"_id": 0, "email": 1, "full_name": 1})
+    if artist:
+        html = _email_shell("Welcome to Bhushan Art!", [
+            f"Hi {escape(artist.get('full_name',''))}, your registration payment of ₹{REGISTRATION_FEE} was received successfully.",
+            "Your account is now active. You can start submitting your paintings for review.",
+            f"Payment ID: {escape(payment_id)}",
+        ])
+        await send_email_async(artist.get("email"), "Your Bhushan Art registration is confirmed", html)
+
+
+@api.post("/payment/create-link")
+async def create_payment_link(user=Depends(require_artist), public_base: Optional[str] = Query(None)):
+    # Reuse an existing unpaid link
+    existing = await db.payments.find_one(
+        {"artist_id": user["user_id"], "kind": "link", "status": {"$in": ["created", "attempted"]}},
+        {"_id": 0}, sort=[("created_at", -1)],
+    )
+    if existing and existing.get("short_url"):
+        # Confirm it isn't already paid on Razorpay side
+        try:
+            live = await run_in_threadpool(_razorpay_get_payment_link, existing["link_id"])
+            if live.get("status") == "paid":
+                pid = ((live.get("payments") or [{}])[0]).get("payment_id", "paid")
+                await _activate_artist_paid(user["user_id"], pid, existing["link_id"])
+                return {"status": "paid", "short_url": existing["short_url"], "link_id": existing["link_id"]}
+        except Exception:
+            pass
+        return {"status": "created", "short_url": existing["short_url"], "link_id": existing["link_id"]}
+
+    base = public_base if (public_base and public_base.startswith("https://")) else None
+    callback_url = f"{base.rstrip('/')}/api/payment/link-callback" if base else ""
+    reference_id = f"reg_{uuid.uuid4().hex[:20]}"
+    customer = {
+        "name": user["full_name"],
+        "email": user["email"],
+        "contact": user.get("mobile", ""),
+    }
+    link = await run_in_threadpool(
+        _razorpay_create_payment_link,
+        REGISTRATION_AMOUNT_PAISE, customer,
+        {"purpose": "registration", "artist_id": user["user_id"]},
+        callback_url, reference_id,
+    )
+    doc = {
+        "kind": "link",
+        "link_id": link["id"],
+        "order_id": link["id"],
+        "reference_id": reference_id,
+        "short_url": link.get("short_url"),
+        "artist_id": user["user_id"],
+        "amount": REGISTRATION_FEE,
+        "amount_paise": REGISTRATION_AMOUNT_PAISE,
+        "currency": "INR",
+        "status": "created",
+        "created_at": iso(now_utc()),
+    }
+    await db.payments.insert_one(doc)
+    return {"status": "created", "short_url": link.get("short_url"), "link_id": link["id"]}
+
+
+@api.get("/payment/link-status")
+async def payment_link_status(user=Depends(require_artist)):
+    """Authoritative server-side check: ask Razorpay whether the link is paid, then activate."""
+    if user.get("payment_status") == "paid" and user.get("is_active"):
+        return {"status": "paid"}
+    link = await db.payments.find_one(
+        {"artist_id": user["user_id"], "kind": "link"},
+        {"_id": 0}, sort=[("created_at", -1)],
+    )
+    if not link:
+        return {"status": "none"}
+    try:
+        live = await run_in_threadpool(_razorpay_get_payment_link, link["link_id"])
+    except Exception:
+        return {"status": link.get("status", "created")}
+    if live.get("status") == "paid":
+        payments = live.get("payments") or []
+        pid = payments[0].get("payment_id") if payments else "paid"
+        await _activate_artist_paid(user["user_id"], pid, link["link_id"])
+        return {"status": "paid", "payment_id": pid}
+    return {"status": live.get("status", "created")}
+
+
+@api.get("/payment/link-callback")
+async def payment_link_callback(
+    razorpay_payment_id: Optional[str] = Query(None),
+    razorpay_payment_link_id: Optional[str] = Query(None),
+    razorpay_payment_link_reference_id: Optional[str] = Query(None),
+    razorpay_payment_link_status: Optional[str] = Query(None),
+    razorpay_signature: Optional[str] = Query(None),
+):
+    """Razorpay redirects here after payment. Verify signature, activate, then close the WebView."""
+    activated = False
+    if (razorpay_payment_link_id and razorpay_payment_id and razorpay_signature
+            and razorpay_payment_link_status):
+        msg = f"{razorpay_payment_link_id}|{razorpay_payment_link_reference_id}|{razorpay_payment_link_status}|{razorpay_payment_id}"
+        expected = hmac.new(RAZORPAY_KEY_SECRET.encode(), msg.encode(), hashlib.sha256).hexdigest()
+        if hmac.compare_digest(expected, razorpay_signature) and razorpay_payment_link_status == "paid":
+            rec = await db.payments.find_one({"link_id": razorpay_payment_link_id}, {"_id": 0})
+            if rec:
+                await _activate_artist_paid(rec["artist_id"], razorpay_payment_id, razorpay_payment_link_id)
+                activated = True
+
+    status_word = "success" if (activated or razorpay_payment_link_status == "paid") else "processing"
+    html = f"""<!DOCTYPE html><html><head><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>body{{font-family:-apple-system,Arial,sans-serif;background:#FAFAFA;display:flex;align-items:center;justify-content:center;height:100vh;margin:0}}
+.c{{text-align:center;padding:24px}} .t{{font-size:20px;color:#1A1A1A;margin-top:12px}} .b{{color:#3E7755;font-size:48px}}</style></head>
+<body><div class="c"><div class="b">&#10003;</div><div class="t">Payment {status_word}</div><p>You can return to the app.</p></div>
+<script>if(window.ReactNativeWebView){{window.ReactNativeWebView.postMessage(JSON.stringify({{event:"{status_word}"}}));}}</script>
+</body></html>"""
+    return Response(content=html, media_type="text/html")
+
+
+
 @api.post("/paintings")
 async def create_painting(p: PaintingCreate, user=Depends(require_artist)):
     if not user.get("is_active"):
