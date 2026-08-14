@@ -1,0 +1,155 @@
+{
+  "app_name": "Artis - Painting Submission Platform",
+  "personality": "3 Editorial Mobile LIGHT",
+  "personality_one_liner": "A refined, gallery-like experience that uses elegant serif typography, generous whitespace, and warm terracotta accents to let the artwork shine.",
+  "color": {
+    "surface": "#FAFAFA",
+    "onSurface": "#1A1A1A",
+    "surfaceSecondary": "#F2F2F0",
+    "onSurfaceSecondary": "#333333",
+    "surfaceTertiary": "#EAEAEA",
+    "onSurfaceTertiary": "#444444",
+    "surfaceInverse": "#1A1A1A",
+    "onSurfaceInverse": "#FAFAFA",
+    "brand": "#B35B47",
+    "brandPrimary": "#B35B47",
+    "onBrandPrimary": "#FFFFFF",
+    "brandSecondary": "#D98A7A",
+    "onBrandSecondary": "#1A1A1A",
+    "brandTertiary": "#F5E4E0",
+    "onBrandTertiary": "#8F4231",
+    "success": "#3E7755",
+    "onSuccess": "#FFFFFF",
+    "warning": "#D2913A",
+    "onWarning": "#FFFFFF",
+    "error": "#A34141",
+    "onError": "#FFFFFF",
+    "info": "#4A6C7B",
+    "onInfo": "#FFFFFF",
+    "border": "#E0E0E0",
+    "borderStrong": "#BDBDBD",
+    "divider": "#EBEBEB"
+  },
+  "typography": {
+    "displayFontFamily": "PlayfairDisplay_400Regular",
+    "textFontFamily": "DMSans_400Regular",
+    "scale": {
+      "sm": 12,
+      "base": 14,
+      "lg": 16,
+      "xl": 20,
+      "2xl": 24
+    }
+  },
+  "spacing": {
+    "rule": "Use generous magazine-like spacing rhythms with plenty of vertical breathing room. Let typography and whitespace carry the personality. No cramped cards.",
+    "xs": 4,
+    "sm": 8,
+    "md": 12,
+    "lg": 16,
+    "xl": 24,
+    "2xl": 32,
+    "3xl": 48
+  },
+  "radius_tokens": {
+    "sm": 6,
+    "md": 12,
+    "lg": 20,
+    "pill": 999
+  },
+  "shadow_tier": 0,
+  "navigation": "stack_only",
+  "icon_set": "Feather",
+  "glassmorphism": {
+    "enabled": false,
+    "do's": [
+      "Avoid glassmorphism for this personality, rely on flat clean surfaces and borders."
+    ],
+    "dont's": [
+      "No blurred headers or cards. Stick to solid surface colors."
+    ]
+  },
+  "platform_libraries": {
+    "glass": {
+      "ios": "expo-glass-effect",
+      "android": "expo-blur",
+      "low_end_android_fallback": "solid surfaceSecondary"
+    },
+    "image": "expo-image",
+    "blur": "expo-blur",
+    "bottom_sheet": "@gorhom/bottom-sheet",
+    "animation": "react-native-reanimated",
+    "gesture": "react-native-gesture-handler"
+  },
+  "screens": [
+    {
+      "name": "Welcome / Registration",
+      "purpose": "A cinematic entry for artists to register and pay the ₹499 fee via Razorpay.",
+      "states": {
+        "loading": "Centered elegant spinner on the form.",
+        "empty": "N/A",
+        "error": "Standard alert or inline red text under inputs."
+      },
+      "layout": "Full-bleed background using 'auth_bg' with a vertical top-to-bottom dark gradient scrim. Bottom half is a solid surface container (white) housing the registration inputs. Razorpay payment CTA button pinned at the bottom in brandPrimary."
+    },
+    {
+      "name": "Artist Dashboard",
+      "purpose": "The artist's main hub to track stats and view recent submissions.",
+      "states": {
+        "loading": "Skeleton loaders for stats and list rows.",
+        "empty": "Show 'empty_gallery' image with text 'No paintings submitted yet.' and a CTA to upload.",
+        "error": "Minimalist error message with a 'Retry' text link."
+      },
+      "layout": "Top section: Editorial greeting (Playfair) and subtle profile avatar. Middle: Grid of stats (Submitted, Pending, Approved) using large Playfair numbers on surfaceSecondary cards. Bottom: Masonry or vertical list of recent artworks. A prominent sticky FAB (Feather plus icon, pill shape) for 'Submit Painting' pinned above safe area."
+    },
+    {
+      "name": "Submit Painting",
+      "purpose": "A scrollable form for artists to upload their work with full details.",
+      "states": {
+        "loading": "Spinner overlaid on the image picker when uploading to storage.",
+        "empty": "N/A",
+        "error": "Inline validation errors below inputs in error color."
+      },
+      "layout": "Top: Large image picker area (1:1 or 4:3 aspect) with dashed border on surfaceSecondary. Below: Clean, single-column form with labels above inputs (Title, Size, Medium, Year, Description, ASQA number). Pinned sticky 'Submit' CTA at bottom over a surface gradient."
+    },
+    {
+      "name": "Admin Dashboard & Approvals",
+      "purpose": "A clean command center for admins to manage artists and approve/reject paintings.",
+      "states": {
+        "loading": "Skeleton text blocks for stats.",
+        "empty": "Empty state indicating 'No pending paintings'.",
+        "error": "Retry prompt."
+      },
+      "layout": "Editorial header 'Gallery Administration'. Row of key stats. Below: 'Action Required' list showing pending paintings. Each row uses a small thumbnail on the left, Title/Artist on right, and Approve(success)/Reject(error) icon buttons. Bottom: Action link to 'Generate Excel Report'."
+    }
+  ],
+  "images": {
+    "auth_bg": {
+      "url": "https://images.unsplash.com/photo-1605721911519-3dfeb3be25e7?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1Mjh8MHwxfHNlYXJjaHwxfHxtb2Rlcm4lMjBhYnN0cmFjdCUyMGFydCUyMHBhaW50aW5nfGVufDB8fHx8MTc4NjY5NjExMHww&ixlib=rb-4.1.0&q=85",
+      "alt": "Modern abstract painting texture for auth screen"
+    },
+    "painting_sample_1": {
+      "url": "https://images.unsplash.com/photo-1618331833071-ce81bd50d300?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1Mjh8MHwxfHNlYXJjaHwyfHxtb2Rlcm4lMjBhYnN0cmFjdCUyMGFydCUyMHBhaW50aW5nfGVufDB8fHx8MTc4NjY5NjExMHww&ixlib=rb-4.1.0&q=85",
+      "alt": "Blue and yellow abstract artwork sample"
+    },
+    "artist_avatar": {
+      "url": "https://images.unsplash.com/photo-1628359355624-855775b5c9c4?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA2OTV8MHwxfHNlYXJjaHwxfHxwb3J0cmFpdCUyMG9mJTIwYXJ0aXN0JTIwcGFpbnRlcnxlbnwwfHx8fDE3ODY2OTYxMTV8MA&ixlib=rb-4.1.0&q=85",
+      "alt": "Artist portrait avatar"
+    },
+    "empty_gallery": {
+      "url": "https://images.unsplash.com/photo-1765137102463-95933b20b481?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2Njl8MHwxfHNlYXJjaHwxfHxlbXB0eSUyMGFydCUyMGdhbGxlcnklMjB3YWxsfGVufDB8fHx8MTc4NjY5NjExNXww&ixlib=rb-4.1.0&q=85",
+      "alt": "Empty art gallery frame on wall"
+    }
+  },
+  "instructions_to_main_agent": [
+    "Implement a 3 Editorial Mobile LIGHT personality. Focus on typography (Playfair Display for headings, DM Sans for body) and generous whitespace (xl/2xl margins).",
+    "Do NOT use glassmorphism, blur, or heavy drop shadows. Rely on border outlines and surfaceSecondary backgrounds for grouping elements.",
+    "BANNED: Indigo, Violet, Purple, and ALL BLUES (including navy). Stick to the provided palette with Terracotta (brand) and clean greys/whites.",
+    "For the Welcome/Registration screen, ensure the background image has a vertical gradient scrim overlay to maintain readability if text sits on top of it.",
+    "Ensure all primary call-to-action buttons (like 'Pay ₹499' or 'Submit Painting') are sticky at the bottom of the screen (above safe area) to maximize reachability.",
+    "Include empty states with the provided 'empty_gallery' image where appropriate (like zero paintings submitted).",
+    "Razorpay payment mock should be clear and descriptive on the registration step.",
+    "Use Feather icons exclusively. Ensure weight and size are consistent across the app.",
+    "No emojis anywhere in the system UI."
+  ]
+}
