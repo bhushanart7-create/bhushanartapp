@@ -44,7 +44,7 @@ export default function Landing() {
       <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>
         <ScrollView contentContainerStyle={styles.scroll}>
           <View style={styles.header}>
-            <Text style={styles.brandTop}>ARTIS</Text>
+            <Text style={styles.brandTop}>INDIA&apos;S NO. 1</Text>
             <Text style={styles.brandTagline}>Painting Submission Platform</Text>
           </View>
 
