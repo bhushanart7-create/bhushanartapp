@@ -1,4 +1,4 @@
-from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Query, Response
+from fastapi import FastAPI, APIRouter, HTTPException, Depends, UploadFile, File, Query, Response, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.responses import StreamingResponse
 from dotenv import load_dotenv
@@ -278,6 +278,22 @@ def _verify_signature(order_id: str, payment_id: str, signature: str) -> bool:
     return hmac.compare_digest(expected, signature)
 
 
+# ----- Public signed file URLs (for embedding in Excel / marketplace catalogs) -----
+def sign_file_path(path: str) -> str:
+    return hmac.new(JWT_SECRET.encode(), f"file:{path}".encode(), hashlib.sha256).hexdigest()
+
+
+def public_file_url(base_url: str, path: Optional[str]) -> str:
+    if not path:
+        return ""
+    sig = sign_file_path(path)
+    base = base_url.rstrip("/")
+    # Force https for non-local hosts (ingress may report http internally)
+    if base.startswith("http://") and not any(h in base for h in ("localhost", "127.0.0.1", "0.0.0.0")):
+        base = "https://" + base[len("http://"):]
+    return f"{base}/api/public/file/{path}?sig={sig}"
+
+
 # ----- Notifications -----
 async def push_notification(artist_id: str, title: str, body: str, kind: str = "info"):
     n = {
@@ -371,6 +387,25 @@ async def get_file(path: str, token: Optional[str] = Query(None), creds: HTTPAut
     except requests.HTTPError as e:
         raise HTTPException(status_code=500, detail=f"Storage error: {e}")
     return Response(content=content, media_type=ctype)
+
+
+@api.get("/public/file/{path:path}")
+async def get_public_file(path: str, sig: str = Query(...), download: Optional[int] = Query(None)):
+    """Publicly accessible file via a stable HMAC-signed URL (for Excel / catalog embedding)."""
+    if not hmac.compare_digest(sign_file_path(path), sig):
+        raise HTTPException(status_code=403, detail="Invalid signature")
+    meta = await db.files.find_one({"path": path}, {"_id": 0})
+    if not meta:
+        raise HTTPException(status_code=404, detail="Not found")
+    try:
+        content, ctype = await run_in_threadpool(_get, path)
+    except requests.HTTPError as e:
+        raise HTTPException(status_code=500, detail=f"Storage error: {e}")
+    headers = {"Cache-Control": "public, max-age=86400"}
+    if download:
+        fname = path.rsplit("/", 1)[-1]
+        headers["Content-Disposition"] = f'attachment; filename="{fname}"'
+    return Response(content=content, media_type=ctype, headers=headers)
 
 
 # ---- Artist auth ----
@@ -808,24 +843,35 @@ async def admin_payments(status: Optional[str] = None, _=Depends(require_admin))
 
 
 # ---- Excel export ----
-def _build_excel(artists, paintings_by_artist, payments_by_artist) -> bytes:
+def _hyperlink(url: str):
+    """Return an openpyxl HYPERLINK formula cell value so URLs are clickable/downloadable in Excel."""
+    if not url:
+        return ""
+    safe = url.replace('"', "%22")
+    return f'=HYPERLINK("{safe}","Open / Download")'
+
+
+def _build_excel(artists, paintings_by_artist, payments_by_artist, base_url: str) -> bytes:
+    from openpyxl.utils import get_column_letter
     wb = Workbook()
     ws = wb.active
     ws.title = "Artists & Paintings"
     headers = [
-        "Artist Name", "Email", "Mobile", "Pickup Address", "City", "State", "Pincode",
+        "Artist Name", "Email", "Mobile", "Artist Photo URL", "Pickup Address", "City", "State", "Pincode",
         "Registration Date", "Payment Status", "Payment ID", "Order ID", "Amount",
-        "Painting Title", "Painting Size", "Medium", "Year", "Description",
+        "Painting Title", "Painting Image URL", "Painting Size", "Medium", "Year", "Description",
         "A.S.Q.A. Number", "Painting Status", "Rejection Reason", "Painting Submission Date",
     ]
     ws.append(headers)
     for a in artists:
         paintings = paintings_by_artist.get(a["user_id"], [])
         pay = (payments_by_artist.get(a["user_id"]) or {})
+        photo_url = public_file_url(base_url, a.get("profile_photo_path"))
         base = [
             a.get("full_name", ""),
             a.get("email", ""),
             a.get("mobile", ""),
+            _hyperlink(photo_url),
             a.get("pickup_address", ""),
             a.get("city", ""),
             a.get("state", ""),
@@ -837,29 +883,101 @@ def _build_excel(artists, paintings_by_artist, payments_by_artist) -> bytes:
             pay.get("amount", ""),
         ]
         if not paintings:
-            ws.append(base + ["", "", "", "", "", "", "", "", ""])
+            ws.append(base + [""] * 10)
         else:
             for p in paintings:
+                img_url = public_file_url(base_url, p.get("image_path"))
                 ws.append(base + [
-                    p.get("title", ""), p.get("size", ""), p.get("medium", ""),
+                    p.get("title", ""), _hyperlink(img_url), p.get("size", ""), p.get("medium", ""),
                     p.get("year", ""), p.get("description", ""), p.get("asqa_number", ""),
                     p.get("status", ""), p.get("rejection_reason") or "",
                     p.get("created_at", ""),
                 ])
 
-    for i, _h in enumerate(headers, start=1):
-        ws.column_dimensions[chr(64 + i) if i <= 26 else "A"].width = 18
+    # Add a second sheet listing every image with its raw direct URL (easy bulk download)
+    ws2 = wb.create_sheet("Image & Video URLs")
+    ws2.append(["Artist Name", "Painting Title", "Type", "Direct URL (paste in browser to download)"])
+    for a in artists:
+        if a.get("profile_photo_path"):
+            ws2.append([a.get("full_name", ""), "-", "Profile Photo",
+                        public_file_url(base_url, a["profile_photo_path"]) + "&download=1"])
+        for p in paintings_by_artist.get(a["user_id"], []):
+            if p.get("image_path"):
+                ws2.append([a.get("full_name", ""), p.get("title", ""), "Painting Image",
+                            public_file_url(base_url, p["image_path"]) + "&download=1"])
+            for i, v in enumerate(p.get("video_paths", []) or [], start=1):
+                ws2.append([a.get("full_name", ""), p.get("title", ""), f"Video {i}",
+                            public_file_url(base_url, v) + "&download=1"])
+
+    for sheet in (ws, ws2):
+        for i in range(1, sheet.max_column + 1):
+            sheet.column_dimensions[get_column_letter(i)].width = 24
 
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
 
 
-@api.get("/admin/export")
-async def export_excel(artist_id: Optional[str] = None, _=Depends(require_admin)):
+CATALOG_HEADERS = [
+    "Sku Id", "Selling Price", "MRP", "Cost Price", "Quantity",
+    "Packaging Length (in cm)", "Packaging Breadth (in cm)", "Packaging Height (in cm)",
+    "Packaging Weight (in kg)", "GST %",
+    "Image 1 url", "Image 2", "Image 3", "Image 4", "Image 5",
+    "Image 6", "Image 7", "Image 8", "Image 9", "Image 10",
+    "Video 1", "Video 2",
+    "Product Type", "Size Type", "Size", "Colour", "Description",
+    "Return/Exchange Condition", "Size Chart", "HSN Code",
+]
+
+
+def _build_catalog_excel(artists, paintings_by_artist, base_url: str) -> bytes:
+    from openpyxl.utils import get_column_letter
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Catalog"
+    ws.append(CATALOG_HEADERS)
+    for a in artists:
+        for p in paintings_by_artist.get(a["user_id"], []):
+            images = [public_file_url(base_url, p.get("image_path"))]  # Image 1
+            # pad to 10 image columns
+            image_cols = images + [""] * (10 - len(images))
+            videos = [public_file_url(base_url, v) for v in (p.get("video_paths", []) or [])]
+            video_cols = (videos + ["", ""])[:2]
+            row = [
+                p.get("asqa_number") or p.get("painting_id", ""),  # Sku Id
+                p.get("selling_price", ""),                        # Selling Price
+                p.get("mrp", ""),                                  # MRP
+                p.get("cost_price", ""),                           # Cost Price
+                p.get("quantity", 1),                              # Quantity
+                p.get("pkg_length", ""),
+                p.get("pkg_breadth", ""),
+                p.get("pkg_height", ""),
+                p.get("pkg_weight", ""),
+                p.get("gst_percent", ""),
+                *image_cols,
+                *video_cols,
+                "Painting",                                        # Product Type
+                p.get("size_type", ""),
+                p.get("size", ""),                                 # Size
+                p.get("colour", ""),
+                p.get("description", ""),
+                p.get("return_condition", ""),
+                p.get("size_chart", ""),
+                p.get("hsn_code", ""),
+            ]
+            ws.append(row)
+
+    for i in range(1, ws.max_column + 1):
+        ws.column_dimensions[get_column_letter(i)].width = 26
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+async def _gather_export_data(artist_id: Optional[str]):
     q_artist = {"user_id": artist_id} if artist_id else {}
     artists = await db.artists.find(q_artist, {"_id": 0, "password_hash": 0}).sort("created_at", -1).to_list(5000)
-
     paintings_by_artist: dict = {}
     payments_by_artist: dict = {}
     for a in artists:
@@ -867,9 +985,32 @@ async def export_excel(artist_id: Optional[str] = None, _=Depends(require_admin)
         paintings_by_artist[aid] = await db.paintings.find({"artist_id": aid}, {"_id": 0}).to_list(1000)
         pay = await db.payments.find_one({"artist_id": aid, "status": "success"}, {"_id": 0}, sort=[("created_at", -1)])
         payments_by_artist[aid] = pay
+    return artists, paintings_by_artist, payments_by_artist
 
-    data = await run_in_threadpool(_build_excel, artists, paintings_by_artist, payments_by_artist)
-    fname = f"artis_report_{now_utc().strftime('%Y%m%d_%H%M%S')}.xlsx"
+
+def _resolve_base(public_base: Optional[str], request: Request) -> str:
+    if public_base and public_base.startswith("https://") and " " not in public_base:
+        return public_base
+    return str(request.base_url)
+
+
+@api.get("/admin/export")
+async def export_excel(request: Request, artist_id: Optional[str] = None, public_base: Optional[str] = None, _=Depends(require_admin)):
+    artists, paintings_by_artist, payments_by_artist = await _gather_export_data(artist_id)
+    base_url = _resolve_base(public_base, request)
+    data = await run_in_threadpool(_build_excel, artists, paintings_by_artist, payments_by_artist, base_url)
+    fname = f"bhushanart_report_{now_utc().strftime('%Y%m%d_%H%M%S')}.xlsx"
+    return StreamingResponse(io.BytesIO(data),
+                             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@api.get("/admin/export/catalog")
+async def export_catalog(request: Request, artist_id: Optional[str] = None, public_base: Optional[str] = None, _=Depends(require_admin)):
+    artists, paintings_by_artist, _payments = await _gather_export_data(artist_id)
+    base_url = _resolve_base(public_base, request)
+    data = await run_in_threadpool(_build_catalog_excel, artists, paintings_by_artist, base_url)
+    fname = f"bhushanart_catalog_{now_utc().strftime('%Y%m%d_%H%M%S')}.xlsx"
     return StreamingResponse(io.BytesIO(data),
                              media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": f'attachment; filename="{fname}"'})

@@ -4,7 +4,7 @@ import { Feather } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
 import * as FileSystem from "expo-file-system/legacy";
-import { theme, serifFont } from "@/src/theme";
+import { theme } from "@/src/theme";
 import { storage } from "@/src/utils/storage";
 import { ScreenHeader } from "@/src/components";
 
@@ -21,8 +21,9 @@ export default function AdminReports() {
     try {
       const t = await storage.secureGet<string>("artis_auth_token", "");
       const base = (process.env.EXPO_PUBLIC_BACKEND_URL || "").replace(/\/$/, "");
-      const url = `${base}/api/admin/export`;
-      const fname = `artis_report_${Date.now()}.xlsx`;
+      const path = key === "catalog" ? "/api/admin/export/catalog" : "/api/admin/export";
+      const url = `${base}${path}?public_base=${encodeURIComponent(base)}`;
+      const fname = key === "catalog" ? `bhushanart_catalog_${Date.now()}.xlsx` : `bhushanart_report_${Date.now()}.xlsx`;
 
       if (Platform.OS === "web") {
         const res = await fetch(url, { headers: { Authorization: `Bearer ${t}` } });
@@ -55,8 +56,8 @@ export default function AdminReports() {
   };
 
   const reports = [
-    { key: "all", title: "Complete Report", desc: "All artists with their paintings & payment details", icon: "database" },
-    { key: "artists", title: "All Artists & Paintings", desc: "Every artist and each of their submissions", icon: "users" },
+    { key: "all", title: "Complete Report", desc: "All artists + paintings with clickable image & photo URLs", icon: "database" },
+    { key: "catalog", title: "Marketplace Catalog", desc: "Product-catalog format (SKU, images, HSN, GST...) with downloadable image URLs", icon: "shopping-bag" },
   ];
 
   return (
@@ -106,9 +107,11 @@ export default function AdminReports() {
         <View style={styles.note}>
           <Feather name="info" size={14} color={theme.colors.info} />
           <Text style={styles.noteText}>
-            Columns include: Artist Name, Email, Mobile, Pickup Address, Registration Date, Payment Status,
-            Payment ID, Amount, Painting Title, Size, Medium, Year, Description, A.S.Q.A. Number, Status,
-            Rejection Reason and Submission Date.
+            Image & video links in the sheet are public download URLs — tap any &quot;Open / Download&quot; link or
+            paste the direct URL (see the &quot;Image &amp; Video URLs&quot; tab) into a browser to download the file.
+            The Marketplace Catalog uses columns: SKU Id, Selling Price, MRP, Cost Price, Quantity, Packaging
+            dimensions, GST %, Image 1-10 url, Video 1-2, Product Type, Size Type, Size, Colour, Description,
+            Return/Exchange Condition, Size Chart and HSN Code.
           </Text>
         </View>
       </ScrollView>

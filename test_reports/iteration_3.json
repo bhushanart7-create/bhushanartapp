@@ -1,0 +1,49 @@
+{
+  "summary": "Iteration 3 backend testing — public HMAC-signed file URLs, Excel export with clickable URLs, and new Marketplace Catalog export. 14/15 new tests pass (93%). All 35 regression tests in test_artis_backend.py still pass. GET /api/public/file/{path}?sig= works correctly at the endpoint level: 200 with image/* content-type for valid signature (no auth header at all), 403 for invalid sig, 422 for missing sig, 200 with 'attachment; filename=...' when &download=1, 404 for unknown path with a valid-format sig. /api/admin/export returns a valid xlsx with TWO sheets ('Artists & Paintings' with new 'Artist Photo URL' + 'Painting Image URL' HYPERLINK-formula columns pointing to /api/public/file/... and 'Image & Video URLs' with the exact expected header row). /api/admin/export/catalog returns a 'Catalog' sheet whose header row EXACTLY equals the 30-column spec (Sku Id → HSN Code). Freshly created painting rows have Sku Id=A.S.Q.A.number, Product Type='Painting', Size + Description populated, and Image 1 url is a /api/public/file URL. artist_id filter works on both exports. RBAC preserved (artist->admin exports 403, unauth 401). CRITICAL BUG: the end-to-end downloadability test FAILED — the public URL embedded in the exported catalog uses the INTERNAL cluster hostname 'paint-submit.cluster-7.preview.emergentcf.cloud' (returned by request.base_url via ingress-rewritten Host header) instead of the public 'paint-submit.preview.emergentagent.com'. External GET of that URL returns HTTP 403 from Google's edge (verified with curl). The signature is valid — the URL just points to a host that isn't publicly reachable. So while the API contract is correct, the concrete URLs written into the Excel are NOT downloadable by an end user in a browser. This directly contradicts the intent of this bug fix.",
+  "backend_issues": {
+    "critical": [
+      {"endpoint": "GET /api/admin/export & /api/admin/export/catalog", "issue": "HYPERLINK / catalog URLs are built from request.base_url which resolves to the INTERNAL cluster host (paint-submit.cluster-7.preview.emergentcf.cloud). That host is not reachable from outside the cluster (Google edge returns 403). Result: the very URLs the fix promised would be downloadable in Excel are still NOT downloadable end-to-end. Fix: introduce a PUBLIC_BACKEND_URL (or reuse EXPO_PUBLIC_BACKEND_URL) env var and use it in public_file_url() instead of request.base_url. Confirmed via curl: https://paint-submit.cluster-7.preview.emergentcf.cloud/api/ -> 403 (via 1.1 google), https://paint-submit.preview.emergentagent.com/api/ -> 405 (reachable).", "priority": "CRITICAL"}
+    ],
+    "minor": [
+      {"endpoint": "GET /api/public/file/{path}", "issue": "No Content-Length/ETag on the response and no rate-limiting; the endpoint streams entire file into memory before returning. Fine for images but consider StreamingResponse if larger media are added later."},
+      {"endpoint": "GET /api/public/file/{path}", "issue": "sign_file_path uses JWT_SECRET as the HMAC key — reasonable, but rotating JWT_SECRET will invalidate every URL already embedded in previously-generated Excel files. Consider a dedicated FILE_SIGNING_SECRET env var."},
+      {"endpoint": "GET /api/admin/export/catalog", "issue": "Only Image 1 is populated from image_path; Images 2-10 and Videos 1-2 are always blank because the Painting model has no additional images/videos fields yet. Header row still lists them, which matches the spec, but the columns will remain empty until multi-image upload is added."},
+      {"endpoint": "GET /api/admin/export/catalog", "issue": "Selling Price / MRP / Cost Price / Quantity / Packaging * / GST % / Colour / HSN Code etc. are read from painting doc keys that PaintingCreate does not accept; every existing painting will export blanks in those columns. Not a regression but the catalog is effectively half-empty until those fields are added to the Painting model + upload UI."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_public_files_and_exports.py",
+    "/app/backend/tests/test_artis_backend.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/iteration_3_new.xml"
+  ],
+  "action_items": [
+    "CRITICAL: fix public_file_url() to use a public base URL from env (e.g. EXPO_PUBLIC_BACKEND_URL or a new PUBLIC_BACKEND_URL). Do NOT rely on request.base_url — behind the k8s ingress it resolves to an internal cluster host that returns 403 from Google's edge, so the URLs written into the Excel are not downloadable by end users. This is the exact scenario this iteration was supposed to fix.",
+    "After the fix, re-run test_public_url_in_catalog_downloads_without_auth in /app/backend/tests/test_public_files_and_exports.py — it will assert the catalog-embedded URL returns 200 with an image content-type from a fresh no-auth session.",
+    "Populate Painting model with the extra marketplace fields (selling_price, mrp, cost_price, quantity, pkg_length/breadth/height/weight, gst_percent, colour, hsn_code, size_chart, return_condition, size_type, video_paths, extra image paths) so the Catalog export isn't mostly blank.",
+    "Consider extracting URL signing into a dedicated FILE_SIGNING_SECRET so JWT_SECRET rotation doesn't invalidate every embedded URL."
+  ],
+  "critical_code_review_comments": [
+    "sign_file_path uses hmac.compare_digest — good, constant-time comparison.",
+    "public_file_url force-upgrades http:// to https:// for non-local hosts — helpful, but does NOT solve the wrong-host issue because the ingress-injected Host header is already https on the wrong domain.",
+    "_build_excel now uses openpyxl.utils.get_column_letter (fixes prior iteration's chr(64+i) bug across >26 columns — good).",
+    "CATALOG_HEADERS list matches the review request spec exactly (verified programmatically).",
+    "Excel HYPERLINK formula is built with url.replace('\"','%22') to escape double quotes — correct for openpyxl formulas.",
+    "server.py grew to 1027 lines — well above the 700-line threshold; split into routers before more features."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_public_files_and_exports.py (new — 15 tests covering all iteration-3 requirements)"
+  ],
+  "success_rate": {"backend": "93% new tests (14/15); combined 49/50 (98%)", "frontend": "not tested (backend-only request)"},
+  "seed_data_creation": "Reused conftest.py TEST_-prefixed paid artist fixture (activated via direct MongoDB write in conftest — live Razorpay cannot be automated). New tests upload real 1x1 PNGs to the storage service and create paintings with unique A.S.Q.A. numbers per test to make row lookup deterministic. No automated cleanup — TEST_ prefix makes seed data easy to identify.",
+  "retest_needed": true,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "The single failing test (TestCatalogExport.test_public_url_in_catalog_downloads_without_auth) proves the core intent of this iteration's bug fix is not yet achieved: the URL written into the Excel points to the internal cluster host (paint-submit.cluster-7.preview.emergentcf.cloud) which returns 403 from the Google edge. All the other pieces — signature, headers, RBAC, catalog columns — are correct. After main agent switches public_file_url() to use an env-driven public base URL, re-run pytest /app/backend/tests/test_public_files_and_exports.py — expect 15/15 green.",
+  "rca_of_issue": "Reproduction: (1) POST /api/auth/admin/login -> token; (2) GET /api/admin/export/catalog?artist_id=<paid TEST artist>; (3) load workbook, read 'Image 1 url'; (4) GET that URL with a fresh requests.Session() (no auth). Expected: 200 + image/*. Actual: 403 from Google (via 1.1 google), body '403 Forbidden'. Root cause: in server.py::export_catalog, `base_url = str(request.base_url)` uses the Host header the k8s ingress forwards to uvicorn, which is the internal cluster hostname (paint-submit.cluster-7.preview.emergentcf.cloud), not the public preview host (paint-submit.preview.emergentagent.com). The internal host is blocked at Google's edge for external clients (verified: curl -I of the internal URL returns 403 with `via: 1.1 google`; the public host returns 405 as expected for GET /api/). Mitigation: read a PUBLIC_BACKEND_URL (or EXPO_PUBLIC_BACKEND_URL) env value in server.py and prefer it over request.base_url in public_file_url(). Fallback to request.base_url only when the env var is not set (useful for local dev)."
+}

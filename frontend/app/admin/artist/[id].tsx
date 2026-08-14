@@ -34,7 +34,7 @@ export default function AdminArtistDetail() {
     try {
       const t = await storage.secureGet<string>("artis_auth_token", "");
       const base = (process.env.EXPO_PUBLIC_BACKEND_URL || "").replace(/\/$/, "");
-      const url = `${base}/api/admin/export?artist_id=${id}`;
+      const url = `${base}/api/admin/export?artist_id=${id}&public_base=${encodeURIComponent(base)}`;
       const target = `${FileSystem.cacheDirectory}artist_${id}.xlsx`;
       const res = await FileSystem.downloadAsync(url, target, { headers: { Authorization: `Bearer ${t}` } });
       const Sharing = await import("expo-sharing").catch(() => null as any);

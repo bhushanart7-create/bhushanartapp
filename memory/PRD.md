@@ -40,3 +40,12 @@ Mobile app for artists to register, pay a ₹499 registration fee (Razorpay), up
 
 ## Next Tasks
 - Offer real Razorpay + email notifications as next features on user request
+
+### Iteration 3 — Downloadable Excel image/video URLs + Marketplace Catalog (2026-08-14)
+- FIX (user bug): painting/artist image URLs in Excel were behind auth and not downloadable.
+  - Added public HMAC-signed file endpoint `GET /api/public/file/{path}?sig=` (no login needed; `&download=1` forces download; 403 bad sig, 404 unknown).
+  - Signature = HMAC-SHA256(JWT_SECRET, "file:"+path).
+- Complete Report now includes clickable **Artist Photo URL** + **Painting Image URL** (HYPERLINK) columns and a second **Image & Video URLs** sheet with direct download links.
+- New **Marketplace Catalog** export `GET /api/admin/export/catalog` with the exact 30-column format requested (Sku Id, Selling Price, MRP, Cost Price, Quantity, Packaging L/B/H, Weight, GST %, Image 1-10 url, Video 1-2, Product Type, Size Type, Size, Colour, Description, Return/Exchange Condition, Size Chart, HSN Code). Image 1 url = public painting URL; Product Type=Painting; Size & Description populated; Sku Id = A.S.Q.A. number.
+- Export endpoints take `public_base` (frontend passes EXPO_PUBLIC_BACKEND_URL) so embedded URLs use the public host, not the internal cluster host. Verified end-to-end: external no-auth GET returns 200 image. Backend 18/18 targeted tests pass.
+- KNOWN GAPS (offer next): painting videos not captured yet (Video columns blank); marketplace fields price/MRP/cost/quantity/packaging/GST/colour/HSN/size-chart not collected yet (columns present but blank) — need to extend the painting upload form + model to fill them.

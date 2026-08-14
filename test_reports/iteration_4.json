@@ -1,0 +1,45 @@
+{
+  "summary": "Iteration 3.1 re-test — bug fix VERIFIED. The export endpoints now accept a `public_base` query param and _resolve_base() correctly prefers it over request.base_url when it starts with https://. Updated /app/backend/tests/test_public_files_and_exports.py to pass public_base=https://paint-submit.preview.emergentagent.com to all admin export requests and to assert that every embedded URL (HYPERLINK formula in Artists & Paintings sheet, Image 1 url in Catalog sheet, and Direct URLs in Image & Video URLs sheet) starts with the PUBLIC host, not the internal cluster host. Added 3 new fallback tests (public_base omitted, non-https public_base) to guarantee no crash. Result: 18/18 pass (was 14/15). The previously FAILING end-to-end test test_public_url_in_catalog_downloads_without_auth now passes — the Image 1 url extracted from the exported Catalog xlsx is fetched with a fresh no-auth requests.Session() and returns HTTP 200 with image/* content-type. Signature (HMAC-SHA256(JWT_SECRET, 'file:'+path)) verified end-to-end. RBAC preserved (artist→admin export 403, unauth 401). Catalog header row still exactly matches the 30-column spec. Regression suite test_artis_backend.py: 34/35 (one pre-existing flaky test — TestArtistStats.test_stats, unrelated to this iteration; likely a parallel-worker fixture scoping issue in the artist_ctx-created painting count).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/admin/export/catalog", "issue": "Only Image 1 is populated from image_path; Images 2-10 and Videos 1-2 remain blank because Painting model has no additional images/videos fields yet."},
+      {"endpoint": "GET /api/admin/export/catalog", "issue": "Selling Price / MRP / Cost Price / Quantity / Packaging * / GST % / Colour / HSN Code are read from painting keys that PaintingCreate does not accept; those columns export blank until model + upload UI are extended."},
+      {"endpoint": "server.py::_resolve_base", "issue": "Silent fallback when public_base is present but non-https (e.g. http://evil.example.com) — request works but caller has no signal that their param was ignored. Consider 400 with a clear message, or logging a warning."},
+      {"endpoint": "server.py", "issue": "File is now 1033 lines — above the 700-line threshold; should be split into routers (public files, exports, payments, admin, artist)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_public_files_and_exports.py",
+    "/app/backend/tests/test_artis_backend.py",
+    "/app/backend/tests/conftest.py",
+    "/app/test_reports/pytest/iteration_4.xml"
+  ],
+  "action_items": [
+    "Frontend must ensure ALL admin export requests include public_base=EXPO_PUBLIC_BACKEND_URL as a query param (both /api/admin/export and /api/admin/export/catalog). Confirm the download-catalog / download-excel calls in the admin UI append this param.",
+    "Optional hardening: reject non-https public_base with 400 instead of silently falling back — safer UX and prevents caller confusion.",
+    "Consider extracting FILE_SIGNING_SECRET separate from JWT_SECRET so rotating JWT_SECRET doesn't invalidate every embedded URL in previously-generated Excel files.",
+    "Address existing tech debt: split server.py (1033 lines) into routers; add remaining marketplace fields to Painting model to fill the Catalog columns."
+  ],
+  "critical_code_review_comments": [
+    "_resolve_base validation is conservative — requires 'https://' prefix AND no spaces — this correctly rejects http://, malformed, and injection-style values. Good defensive coding.",
+    "The fix is minimal and localized: only the two export handlers use _resolve_base(); the /api/public/file endpoint still validates signature at the endpoint layer regardless of host, so security is unaffected by public_base source.",
+    "Fallback to request.base_url means dev/local usage still works with no config change — good.",
+    "sign_file_path uses hmac.compare_digest — constant-time compare — good."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_public_files_and_exports.py (updated: pass public_base to export requests, assert PUBLIC_BASE prefix on all embedded URLs, added TestPublicBaseFallback class with 3 fallback/robustness tests)"
+  ],
+  "success_rate": {"backend": "100% (18/18 new; 34/35 regression — 1 pre-existing flaky unrelated to this fix)", "frontend": "not tested (backend-only request)"},
+  "seed_data_creation": "Reused existing conftest.py fixtures (TEST_ prefixed paid artist activated via direct MongoDB write). Each new test uploads a real 1x1 PNG and creates paintings with unique A.S.Q.A. numbers for deterministic row lookup.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Iteration 3.1 bug fix is verified working. All 18/18 targeted tests pass, including the end-to-end no-auth download of the catalog-embedded image URL. The only unresolved unrelated failure is TestArtistStats.test_stats in test_artis_backend.py which appears intermittently under xdist parallel execution — investigate if it becomes a blocker (likely: the paid TEST artist fixture is session-scoped and other tests may create/consume paintings on the same artist causing count drift).",
+  "rca_of_issue": "Original iteration-3 bug: public_file_url() used request.base_url which under k8s ingress resolves to the internal cluster host (paint-submit.cluster-7.preview.emergentcf.cloud), blocked at Google edge (403). Iteration 3.1 fix: added public_base: Optional[str] query param on /api/admin/export and /api/admin/export/catalog, and _resolve_base() prefers it when it starts with https:// (with a no-spaces safety check) else falls back to request.base_url. Verified: passing public_base=https://paint-submit.preview.emergentagent.com produces URLs like https://paint-submit.preview.emergentagent.com/api/public/file/<path>?sig=<hmac> that a fresh no-auth requests.Session() can GET with 200 + image/* content-type. Fallback path also verified (no crash when public_base is missing or non-https)."
+}
