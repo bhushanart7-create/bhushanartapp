@@ -39,7 +39,14 @@ Mobile app for artists to register, pay a ₹499 registration fee (Razorpay), up
 - P2: Registration-date filter on admin artists; painting-status filter on artist list export
 
 ## Next Tasks
-- Offer catalog fields + multi-image/video upload as next features on user request
+- Offer About/Contact screens + forgot password as next features on user request
+
+### Iteration 5 — Full catalog fields at upload + registration email (2026-08-14)
+- Painting upload now captures the full marketplace catalog dataset: up to 10 images + 2 videos, Sku Id, Selling Price, MRP, Cost Price, Quantity, Packaging L/B/H (cm), Weight (kg), GST %, Product Type, Size Type, Colour, HSN Code, Return/Exchange Condition, Size Chart, Description.
+- `PaintingCreate` model + create_painting store all fields (extra_image_paths, video_paths + catalog fields). `/upload` now accepts video/* (≤60MB) in addition to image/* (≤15MB).
+- Catalog export + "Image & Video URLs" sheet now populate Image 1–10 and Video 1–2 from real uploaded media, and all pricing/packaging/product columns from the captured data.
+- Emails: added a **welcome email on registration** (in addition to existing payment-success, submission, approval, rejection emails). All from brand "Bhushan Art", reply-to bhushanart7@gmail.com.
+- Upload form redesigned into sections (Images, Videos, Painting Details, Pricing, Packaging, Other) with multi-select image picker + video picker and permission handling.
 
 ### Iteration 4 — Fix Razorpay web-domain error via Payment Links (2026-08-14)
 - BUG: Razorpay LIVE payments failed with "web domain paint-submit.preview.emergentagent.com not registered" because the WebView web-checkout was served from a non-whitelisted domain.

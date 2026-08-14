@@ -1,0 +1,49 @@
+{
+  "summary": "Iteration 6 — Marketplace catalog fields + video upload + welcome email backend verification. Added /app/backend/tests/test_marketplace_catalog.py with 13 targeted tests covering: (a) POST /api/upload accepting video/mp4 (200) and image/png (200) with auth, rejecting text/plain and application/pdf (400), rejecting unauth (401); (b) POST /api/paintings persisting all 18 new marketplace fields (sku_id, selling_price, mrp, cost_price, quantity, pkg_length/breadth/height, pkg_weight, gst_percent, product_type, size_type, colour, return_condition, size_chart, hsn_code, extra_image_paths, video_paths); (c) defaults product_type='Painting', quantity=1, sku_id-falls-back-to-asqa_number; (d) extra_image_paths capped at 9 and video_paths capped at 2; (e) unpaid artist still 402; (f) GET /api/admin/export/catalog fully populates Sku Id, Selling Price 4999, MRP 6999, Cost 2500, Qty 2, Pkg 30/20/5/1.2, GST 12, Product Type 'Painting', Size Type 'Standard', Size '24x36', Colour 'Blue', Description, Return/Exchange Condition, Size Chart, HSN 9701, and Image 1..3 + Video 1 as public /api/public/file URLs on the paint-submit.preview.emergentagent.com host with sig= HMAC; Image 4..10 and Video 2 empty; (g) /api/admin/export 'Image & Video URLs' sheet contains both Image and Video rows with public download URLs; (h) POST /api/auth/register returns 200 with token + user regardless of email backend outcome (welcome email is best-effort and non-blocking). Result: 13/13 new tests pass. Full suite (81 tests total including regression from iterations 1-5) runs 81/81 pass when executed sequentially. Under pytest-xdist parallel workers, 80/81 pass — the 1 failure is a PRE-EXISTING flakiness (TestArtistStats.test_stats depends on a painting created by TestPaintings via session-scoped artist_ctx, but xdist LoadScope instantiates the fixture per-worker so cross-class dependency fails when the classes land on different workers). Not caused by iteration 6 changes.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/artist/stats", "issue": "test_artis_backend.py::TestArtistStats::test_stats is flaky under pytest-xdist because it depends on a painting created by TestPaintings via a session-scoped artist_ctx fixture. xdist instantiates session fixtures per-worker, so if these classes land on different workers the stats artist has 0 paintings and the assertion j['total'] >= 1 fails. Fix: move test_stats into TestPaintings class OR make it create its own painting first. Endpoint is functionally correct — pure test isolation issue."},
+      {"endpoint": "POST /api/upload", "issue": "No file-extension whitelist enforced beyond content-type; server auto-normalises unknown video extensions to 'mp4' and unknown image extensions to 'jpg' (server.py:421-424) rather than rejecting. Low impact since content-type is still gated, but a malicious client could upload arbitrary bytes with content-type: video/mp4 and get them stored."},
+      {"endpoint": "POST /api/upload", "issue": "Video size limit is 60 MB in code (server.py:418); the 60MB rejection path was not exercised by an actual >60MB payload in this iteration (would waste live bandwidth). Manually re-verified via code review only."},
+      {"endpoint": "server.py", "issue": "File is now 1266 lines (up from 1202 in iteration 5) — still well above 700-line threshold. Recommend split into routers (paintings, uploads, catalog, admin, payments)."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_marketplace_catalog.py",
+    "/app/test_reports/pytest/iteration_6_marketplace.xml",
+    "/app/test_reports/pytest/iteration_6_full.xml"
+  ],
+  "action_items": [
+    "(Optional) Move TestArtistStats::test_stats into TestPaintings class OR make it create its own painting up-front, so the full suite is 81/81 green under pytest-xdist parallel mode as well as sequential. Pre-existing since iteration 2 — not blocking.",
+    "(Optional) Reject unknown video/image file extensions in /api/upload instead of silently normalising to mp4/jpg (server.py:421-424).",
+    "(Ongoing tech debt) Split server.py (1266 lines) into focused routers.",
+    "(Nice-to-have) Send welcome email in a background task (BackgroundTasks) so registration latency is not dependent on email backend responsiveness — currently awaited inline (server.py:518)."
+  ],
+  "critical_code_review_comments": [
+    "POST /api/paintings correctly caps extra_image_paths at 9 and video_paths at 2 (server.py:878-879) — verified via test_extra_images_capped_at_9 and test_videos_capped_at_2.",
+    "sku_id fallback to asqa_number is implemented correctly (server.py:881: 'p.sku_id or p.asqa_number') — verified by test_defaults_when_optional_missing.",
+    "product_type defaults to 'Painting' (server.py:891) and quantity defaults to 1 (server.py:885) — both verified.",
+    "Catalog export builds Image 1..N URLs from image_path + extra_image_paths and Video 1..2 from video_paths, using public_file_url() with HMAC sig — verified end-to-end by test_catalog_row_fully_populated (URL starts with PUBLIC_BASE and contains sig=).",
+    "Welcome email is awaited inline in register() (server.py:518) — if the email service is slow or errors, register latency suffers. send_email_async should ideally be wrapped in try/except (verified it doesn't crash: registration still returns 200 in test_register_returns_token_and_user_regardless_of_email). Recommend using FastAPI BackgroundTasks for fire-and-forget.",
+    "Upload endpoint correctly accepts video/mp4 with 60MB cap and image/* with 15MB cap (server.py:418) — verified.",
+    "Non-image / non-video content-types are rejected with 400 (server.py:415-416) — verified for text/plain and application/pdf.",
+    "GET /api/paintings and /api/paintings/{id} return all new fields because MongoDB doc is stored with those keys and returned as-is (server.py:900,916,921) — verified.",
+    "'Image & Video URLs' sheet is generated with public URLs for both images and videos (server.py:1134-1140) — verified by test_image_video_sheet_has_video_rows."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_marketplace_catalog.py (new: 13 tests — video upload, all marketplace fields, defaults, caps, catalog full-row, image+video URLs sheet, welcome email path)"
+  ],
+  "success_rate": {"backend": "100% (13/13 new marketplace tests + 68/68 regression = 81/81 sequential; 80/81 under xdist due to pre-existing flaky test_stats)", "frontend": "not tested (backend-only request)"},
+  "seed_data_creation": "Reuses conftest.py session-scoped fixtures (paid TEST artist activated via direct MongoDB write in fixture, unpaid TEST artist). Each catalog/image-video test creates its own painting inline (with real uploaded image + mp4 blobs) so it is self-contained under pytest-xdist parallel workers. All test data prefixed TEST_ / ASQA / CAT / IV / VCAP / CAP / DEF for identification.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "All 30 marketplace catalog fields are wired end-to-end: PaintingCreate model -> Mongo doc -> catalog export row. Video upload works with content-type video/mp4 and 60MB size cap. Welcome email is best-effort (awaited inline, but registration returns 200 even if email fails). For LIVE Razorpay, still cannot automate a successful payment — use the artist_ctx fixture that force-activates via direct Mongo update. If you re-run the full suite with pytest-xdist you may see 1 flaky failure (TestArtistStats::test_stats) — that's a pre-existing fixture/xdist ordering bug, not iteration 6. Use `-o addopts=''` to disable xdist for a clean 81/81 pass.",
+  "rca_of_issue": "N/A — no iteration-6 bugs found. Only pre-existing pytest-xdist ordering flakiness on TestArtistStats::test_stats (documented under minor)."
+}

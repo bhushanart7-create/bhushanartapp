@@ -180,6 +180,26 @@ class PaintingCreate(BaseModel):
     asqa_number: str
     pickup_address: str
     image_path: str
+    # Additional media
+    extra_image_paths: List[str] = []   # up to 9 more (Image 2..10)
+    video_paths: List[str] = []         # up to 2 videos
+    # Marketplace / catalog fields (all optional)
+    sku_id: Optional[str] = None
+    selling_price: Optional[float] = None
+    mrp: Optional[float] = None
+    cost_price: Optional[float] = None
+    quantity: Optional[int] = None
+    pkg_length: Optional[float] = None
+    pkg_breadth: Optional[float] = None
+    pkg_height: Optional[float] = None
+    pkg_weight: Optional[float] = None
+    gst_percent: Optional[float] = None
+    product_type: Optional[str] = None
+    size_type: Optional[str] = None
+    colour: Optional[str] = None
+    return_condition: Optional[str] = None
+    size_chart: Optional[str] = None
+    hsn_code: Optional[str] = None
 
 
 class RejectRequest(BaseModel):
@@ -389,20 +409,25 @@ async def root():
 # ---- File upload ----
 @api.post("/upload")
 async def upload_file(file: UploadFile = File(...), user=Depends(get_current)):
-    if not file.content_type or not file.content_type.startswith("image/"):
-        raise HTTPException(status_code=400, detail="Only images are allowed")
+    ctype = file.content_type or ""
+    is_image = ctype.startswith("image/")
+    is_video = ctype.startswith("video/")
+    if not (is_image or is_video):
+        raise HTTPException(status_code=400, detail="Only image or video files are allowed")
     data = await file.read()
-    if len(data) > 15 * 1024 * 1024:
-        raise HTTPException(status_code=400, detail="File too large (max 15MB)")
-    ext = (file.filename or "img").rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else "jpg"
-    if ext not in ("jpg", "jpeg", "png", "webp", "heic"):
-        ext = "jpg"
+    max_bytes = (60 if is_video else 15) * 1024 * 1024
+    if len(data) > max_bytes:
+        raise HTTPException(status_code=400, detail=f"File too large (max {60 if is_video else 15}MB)")
+    ext = (file.filename or "f").rsplit(".", 1)[-1].lower() if "." in (file.filename or "") else ("mp4" if is_video else "jpg")
+    allowed = ("mp4", "mov", "m4v", "webm") if is_video else ("jpg", "jpeg", "png", "webp", "heic")
+    if ext not in allowed:
+        ext = "mp4" if is_video else "jpg"
     path = f"{APP_NAME}/uploads/{user['user_id']}/{uuid.uuid4()}.{ext}"
-    result = await run_in_threadpool(_put, path, data, file.content_type)
+    result = await run_in_threadpool(_put, path, data, ctype)
     await db.files.insert_one({
         "path": result["path"],
         "owner_id": user["user_id"],
-        "content_type": file.content_type,
+        "content_type": ctype,
         "size": result.get("size", len(data)),
         "created_at": iso(now_utc()),
     })
@@ -483,6 +508,15 @@ async def register(req: RegisterRequest):
     doc.pop("password_hash", None)
     doc.pop("_id", None)
     doc["role"] = "artist"
+
+    # Welcome email on registration
+    welcome = _email_shell("Welcome to Bhushan Art!", [
+        f"Hi {escape(req.full_name)}, thank you for registering with Bhushan Art.",
+        f"To activate your account, please complete the one-time registration fee of ₹{REGISTRATION_FEE}.",
+        "Once your payment is confirmed you can start submitting your paintings for review.",
+    ])
+    await send_email_async(req.email, "Welcome to Bhushan Art — complete your registration", welcome)
+
     return {"token": token, "user": doc}
 
 
@@ -841,6 +875,25 @@ async def create_painting(p: PaintingCreate, user=Depends(require_artist)):
         "asqa_number": p.asqa_number,
         "pickup_address": p.pickup_address,
         "image_path": p.image_path,
+        "extra_image_paths": (p.extra_image_paths or [])[:9],
+        "video_paths": (p.video_paths or [])[:2],
+        # Marketplace / catalog fields
+        "sku_id": p.sku_id or p.asqa_number,
+        "selling_price": p.selling_price,
+        "mrp": p.mrp,
+        "cost_price": p.cost_price,
+        "quantity": p.quantity if p.quantity is not None else 1,
+        "pkg_length": p.pkg_length,
+        "pkg_breadth": p.pkg_breadth,
+        "pkg_height": p.pkg_height,
+        "pkg_weight": p.pkg_weight,
+        "gst_percent": p.gst_percent,
+        "product_type": p.product_type or "Painting",
+        "size_type": p.size_type,
+        "colour": p.colour,
+        "return_condition": p.return_condition,
+        "size_chart": p.size_chart,
+        "hsn_code": p.hsn_code,
         "status": "pending",
         "rejection_reason": None,
         "created_at": iso(now_utc()),
@@ -1078,9 +1131,10 @@ def _build_excel(artists, paintings_by_artist, payments_by_artist, base_url: str
             ws2.append([a.get("full_name", ""), "-", "Profile Photo",
                         public_file_url(base_url, a["profile_photo_path"]) + "&download=1"])
         for p in paintings_by_artist.get(a["user_id"], []):
-            if p.get("image_path"):
-                ws2.append([a.get("full_name", ""), p.get("title", ""), "Painting Image",
-                            public_file_url(base_url, p["image_path"]) + "&download=1"])
+            all_imgs = ([p["image_path"]] if p.get("image_path") else []) + (p.get("extra_image_paths", []) or [])
+            for i, ip in enumerate(all_imgs, start=1):
+                ws2.append([a.get("full_name", ""), p.get("title", ""), f"Painting Image {i}",
+                            public_file_url(base_url, ip) + "&download=1"])
             for i, v in enumerate(p.get("video_paths", []) or [], start=1):
                 ws2.append([a.get("full_name", ""), p.get("title", ""), f"Video {i}",
                             public_file_url(base_url, v) + "&download=1"])
@@ -1114,32 +1168,35 @@ def _build_catalog_excel(artists, paintings_by_artist, base_url: str) -> bytes:
     ws.append(CATALOG_HEADERS)
     for a in artists:
         for p in paintings_by_artist.get(a["user_id"], []):
-            images = [public_file_url(base_url, p.get("image_path"))]  # Image 1
-            # pad to 10 image columns
-            image_cols = images + [""] * (10 - len(images))
+            all_imgs = ([p["image_path"]] if p.get("image_path") else []) + (p.get("extra_image_paths", []) or [])
+            images = [public_file_url(base_url, ip) for ip in all_imgs[:10]]
+            image_cols = (images + [""] * 10)[:10]
             videos = [public_file_url(base_url, v) for v in (p.get("video_paths", []) or [])]
             video_cols = (videos + ["", ""])[:2]
+
+            def _num(v):
+                return v if v is not None else ""
             row = [
-                p.get("asqa_number") or p.get("painting_id", ""),  # Sku Id
-                p.get("selling_price", ""),                        # Selling Price
-                p.get("mrp", ""),                                  # MRP
-                p.get("cost_price", ""),                           # Cost Price
-                p.get("quantity", 1),                              # Quantity
-                p.get("pkg_length", ""),
-                p.get("pkg_breadth", ""),
-                p.get("pkg_height", ""),
-                p.get("pkg_weight", ""),
-                p.get("gst_percent", ""),
+                p.get("sku_id") or p.get("asqa_number") or p.get("painting_id", ""),  # Sku Id
+                _num(p.get("selling_price")),                      # Selling Price
+                _num(p.get("mrp")),                                # MRP
+                _num(p.get("cost_price")),                         # Cost Price
+                _num(p.get("quantity")) if p.get("quantity") is not None else 1,  # Quantity
+                _num(p.get("pkg_length")),
+                _num(p.get("pkg_breadth")),
+                _num(p.get("pkg_height")),
+                _num(p.get("pkg_weight")),
+                _num(p.get("gst_percent")),
                 *image_cols,
                 *video_cols,
-                "Painting",                                        # Product Type
-                p.get("size_type", ""),
+                p.get("product_type") or "Painting",               # Product Type
+                p.get("size_type", "") or "",
                 p.get("size", ""),                                 # Size
-                p.get("colour", ""),
+                p.get("colour", "") or "",
                 p.get("description", ""),
-                p.get("return_condition", ""),
-                p.get("size_chart", ""),
-                p.get("hsn_code", ""),
+                p.get("return_condition", "") or "",
+                p.get("size_chart", "") or "",
+                p.get("hsn_code", "") or "",
             ]
             ws.append(row)
 
