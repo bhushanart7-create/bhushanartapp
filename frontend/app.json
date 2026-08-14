@@ -10,7 +10,7 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
-      "bundleIdentifier": "com.emergent.paintsubmit.vk3tf1",
+      "bundleIdentifier": "com.bhushanart.app",
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "Upload your paintings and profile photo"
       }
@@ -21,7 +21,7 @@
         "backgroundColor": "#FAFAF8"
       },
       "edgeToEdgeEnabled": true,
-      "package": "com.emergent.paintsubmit.vk3tf1",
+      "package": "com.bhushanart.app",
       "permissions": ["android.permission.READ_MEDIA_IMAGES"]
     },
     "web": {
