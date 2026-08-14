@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, ActivityIndicator, Linking } from "react-native";
+import { View, Text, StyleSheet, ScrollView, Pressable, TextInput, ActivityIndicator, Linking, Modal } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useRouter } from "expo-router";
@@ -20,6 +20,19 @@ export default function Profile() {
   const [pincode, setPincode] = useState(user?.pincode || "");
   const [saving, setSaving] = useState(false);
   const [photoUploading, setPhotoUploading] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  const deleteAccount = async () => {
+    setDeleting(true);
+    try {
+      await api("/artist/account", { method: "DELETE" });
+      await signOut();
+      router.replace("/");
+    } catch {
+      setDeleting(false);
+    }
+  };
 
   const changePhoto = async () => {
     const cur = await ImagePicker.getMediaLibraryPermissionsAsync();
@@ -129,12 +142,58 @@ export default function Profile() {
             </Pressable>
           </View>
         ) : (
-          <Pressable testID="signout-btn" style={styles.signout} onPress={async () => { await signOut(); router.replace("/"); }}>
-            <Feather name="log-out" size={16} color={theme.colors.error} />
-            <Text style={styles.signoutText}>Sign out</Text>
-          </Pressable>
+          <>
+            <View style={styles.linksCard}>
+              <Pressable testID="link-about" style={styles.linkRow} onPress={() => router.push("/legal/about")}>
+                <Feather name="info" size={18} color={theme.colors.onSurfaceSecondary} />
+                <Text style={styles.linkText}>About & Contact</Text>
+                <Feather name="chevron-right" size={18} color={theme.colors.muted} />
+              </Pressable>
+              <View style={styles.linkDivider} />
+              <Pressable testID="link-privacy" style={styles.linkRow} onPress={() => router.push("/legal/privacy")}>
+                <Feather name="shield" size={18} color={theme.colors.onSurfaceSecondary} />
+                <Text style={styles.linkText}>Privacy Policy</Text>
+                <Feather name="chevron-right" size={18} color={theme.colors.muted} />
+              </Pressable>
+              <View style={styles.linkDivider} />
+              <Pressable testID="link-terms" style={styles.linkRow} onPress={() => router.push("/legal/terms")}>
+                <Feather name="file-text" size={18} color={theme.colors.onSurfaceSecondary} />
+                <Text style={styles.linkText}>Terms of Service</Text>
+                <Feather name="chevron-right" size={18} color={theme.colors.muted} />
+              </Pressable>
+            </View>
+
+            <Pressable testID="signout-btn" style={styles.signout} onPress={async () => { await signOut(); router.replace("/"); }}>
+              <Feather name="log-out" size={16} color={theme.colors.error} />
+              <Text style={styles.signoutText}>Sign out</Text>
+            </Pressable>
+
+            <Pressable testID="delete-account-btn" style={styles.deleteLink} onPress={() => setDeleteOpen(true)}>
+              <Text style={styles.deleteLinkText}>Delete my account</Text>
+            </Pressable>
+          </>
         )}
       </ScrollView>
+
+      <Modal visible={deleteOpen} transparent animationType="fade" onRequestClose={() => setDeleteOpen(false)}>
+        <View style={styles.modalRoot}>
+          <Pressable style={styles.backdrop} onPress={() => setDeleteOpen(false)} />
+          <View style={styles.confirmCard}>
+            <View style={styles.dangerIcon}><Feather name="alert-triangle" size={24} color={theme.colors.error} /></View>
+            <Text style={styles.confirmTitle}>Delete your account?</Text>
+            <Text style={styles.confirmText}>
+              This permanently removes your profile, all paintings, media, notifications, support messages and payment
+              records. This cannot be undone.
+            </Text>
+            <Pressable testID="confirm-delete" style={styles.confirmDeleteBtn} onPress={deleteAccount} disabled={deleting}>
+              {deleting ? <ActivityIndicator color="#fff" /> : <Text style={styles.confirmDeleteText}>Yes, delete everything</Text>}
+            </Pressable>
+            <Pressable testID="cancel-delete" style={styles.confirmCancelBtn} onPress={() => setDeleteOpen(false)} disabled={deleting}>
+              <Text style={styles.confirmCancelText}>Keep my account</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
@@ -173,4 +232,20 @@ const styles = StyleSheet.create({
   saveText: { color: theme.colors.onBrandPrimary, fontWeight: "600" },
   signout: { flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 6, marginTop: theme.spacing.xxl },
   signoutText: { color: theme.colors.error, fontSize: 14, fontWeight: "500" },
+  linksCard: { borderWidth: 1, borderColor: theme.colors.border, borderRadius: theme.radius.md, marginTop: theme.spacing.xxl, paddingHorizontal: theme.spacing.lg },
+  linkRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing.md, paddingVertical: theme.spacing.lg },
+  linkText: { flex: 1, fontSize: 15, color: theme.colors.onSurface },
+  linkDivider: { height: 1, backgroundColor: theme.colors.divider },
+  deleteLink: { alignItems: "center", marginTop: theme.spacing.lg, padding: theme.spacing.sm },
+  deleteLinkText: { color: theme.colors.muted, fontSize: 13, textDecorationLine: "underline" },
+  modalRoot: { flex: 1, alignItems: "center", justifyContent: "center", padding: theme.spacing.xl },
+  backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: "rgba(0,0,0,0.5)" },
+  confirmCard: { backgroundColor: theme.colors.surface, borderRadius: theme.radius.lg, padding: theme.spacing.xl, width: "100%", alignItems: "center" },
+  dangerIcon: { width: 56, height: 56, borderRadius: 28, backgroundColor: "#F5E6E6", alignItems: "center", justifyContent: "center", marginBottom: theme.spacing.md },
+  confirmTitle: { fontFamily: serifFont, fontSize: 22, color: theme.colors.onSurface, marginBottom: theme.spacing.sm },
+  confirmText: { color: theme.colors.muted, fontSize: 14, lineHeight: 20, textAlign: "center", marginBottom: theme.spacing.xl },
+  confirmDeleteBtn: { height: 52, borderRadius: theme.radius.md, backgroundColor: theme.colors.error, alignItems: "center", justifyContent: "center", width: "100%" },
+  confirmDeleteText: { color: "#fff", fontWeight: "700", fontSize: 15 },
+  confirmCancelBtn: { height: 48, alignItems: "center", justifyContent: "center", marginTop: theme.spacing.sm },
+  confirmCancelText: { color: theme.colors.onSurface, fontWeight: "600", fontSize: 15 },
 });

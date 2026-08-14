@@ -39,7 +39,16 @@ Mobile app for artists to register, pay a ₹499 registration fee (Razorpay), up
 - P2: Registration-date filter on admin artists; painting-status filter on artist list export
 
 ## Next Tasks
-- Offer About/Contact screens + forgot password as next features on user request
+- Offer feature-graphic generation + branded package name as next items on user request
+
+### Iteration 7 — Play Store readiness: legal screens + account deletion (2026-08-14)
+- Added Google-Play-required compliance:
+  - `DELETE /api/artist/account` — permanently purges the artist's account, paintings, notifications, tickets, payments and file metadata (+ best-effort object-storage delete + admin email). Verified 18/18 (auth 401, admin blocked 403, full purge, caller-only isolation, JWT invalidated).
+  - In-app **Privacy Policy**, **Terms of Service**, **About & Contact** screens (`/app/legal/*`), linked from artist Profile and the landing footer.
+  - **Delete my account** action in Profile with confirmation modal.
+- Store assets prepared in `/app/store-assets/`: `privacy-policy.html` (hostable) and `GO_LIVE_CHECKLIST.md` (identity, listing copy, data-safety answers, to-do list).
+- Icons/splash already generated from the Bhushan Art logo. App name = "Bhushan Art"; package `com.emergent.paintsubmit.vk3tf1`.
+- Deployment: user publishes via Emergent "Publish" → Deploy → Generate Android build (Emergent-managed Expo/EAS).
 
 ### Iteration 6 — Admin alerts + Support Ticket/Chat system (2026-08-14)
 - Admin (OWNER_EMAIL = bhushanart7@gmail.com) now gets an email on **new artist registration** and on **payment received**.

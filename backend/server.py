@@ -98,6 +98,14 @@ def _get(path: str):
     return r.content, r.headers.get("Content-Type", "application/octet-stream")
 
 
+def _delete(path: str) -> None:
+    try:
+        key = init_storage()
+        requests.delete(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=30)
+    except Exception as e:
+        logger.warning(f"Storage delete failed for {path}: {e}")
+
+
 # ----- Auth Helpers -----
 def hash_password(pw: str) -> str:
     return bcrypt.hashpw(pw.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
@@ -576,6 +584,32 @@ async def update_profile(update: ProfileUpdate, user=Depends(require_artist)):
     doc = await db.artists.find_one({"user_id": user["user_id"]}, {"_id": 0, "password_hash": 0})
     doc["role"] = "artist"
     return doc
+
+
+@api.delete("/artist/account")
+async def delete_account(user=Depends(require_artist)):
+    """Google Play compliant account + data deletion for the signed-in artist."""
+    artist_id = user["user_id"]
+    # Best-effort delete of stored files (paintings, videos, profile photo)
+    files = await db.files.find({"owner_id": artist_id}, {"_id": 0, "path": 1}).to_list(2000)
+    for f in files:
+        await run_in_threadpool(_delete, f["path"])
+    # Purge all personal data
+    await db.paintings.delete_many({"artist_id": artist_id})
+    await db.notifications.delete_many({"artist_id": artist_id})
+    await db.tickets.delete_many({"artist_id": artist_id})
+    await db.payments.delete_many({"artist_id": artist_id})
+    await db.files.delete_many({"owner_id": artist_id})
+    await db.artists.delete_one({"user_id": artist_id})
+
+    # Notify admin
+    await send_email_async(OWNER_EMAIL, "Artist account deleted",
+                           _email_shell("Account Deleted", [
+                               f"An artist has deleted their account and all associated data.",
+                               f"Name: {escape(user.get('full_name',''))}",
+                               f"Email: {escape(user.get('email',''))}",
+                           ], accent="#A34141"))
+    return {"ok": True, "deleted": True}
 
 
 # ---- Payment (Razorpay) ----

@@ -1,0 +1,41 @@
+{
+  "summary": "Backend-only tests for the new Play-Store Account Deletion endpoint (DELETE /api/artist/account). 18/18 dedicated tests PASS covering: full purge of artists/paintings/notifications/tickets/payments/files, JWT invalidation, stale login blocked, multi-artist isolation (only caller purged), auth requirements (401 unauth, 401 bogus JWT, 403 admin token) and regressions (register returns token+user, unpaid painting create 402, ticket create+artist reply+admin reply, admin stats, admin exports x3, payment link-status, RBAC artist/admin). Full test suite: 121/122 pass (the 1 failure is a pre-existing xdist-parallel flake in test_marketplace_catalog::test_extra_images_capped_at_9 which passes in isolation and is unrelated to this iteration).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_account_deletion.py",
+    "/app/test_reports/pytest/iteration_8_delete.xml",
+    "/app/test_reports/pytest/iteration_8_full.xml"
+  ],
+  "action_items": [
+    "No action required for account deletion feature — behaviour matches Play-Store data-deletion requirements.",
+    "Optional: investigate pre-existing flakiness in test_marketplace_catalog::TestPaintingMarketplaceFields::test_extra_images_capped_at_9 under xdist parallel runs (passes serially/in isolation)."
+  ],
+  "critical_code_review_comments": [
+    "DELETE /api/artist/account (server.py:589-612) correctly uses require_artist so admin JWTs are rejected with 403 and unauth requests with 401.",
+    "Deletion order is safe: files object-storage is best-effort (run_in_threadpool) before DB purge; admin notification email is fire-and-forget (send_email_async) so an email failure does not break the request.",
+    "Purge scope is correctly scoped by caller's user_id across all six collections (artists, paintings, notifications, tickets, payments, files). No orphaned data seen after delete.",
+    "After deletion, get_current lookups fail (artist doc removed) so the old JWT returns 401 without any manual token blacklist, which is the intended lightweight design.",
+    "Login with old credentials returns 401 (user record gone). Verified."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_account_deletion.py (new file)"
+  ],
+  "success_rate": {
+    "backend": "100% (18/18 for the delete feature; 121/122 across full suite — 1 pre-existing flake unrelated to this iteration)",
+    "frontend": "not tested (backend-only request)"
+  },
+  "seed_data_creation": "Two TEST_del_* artists (A & B) registered via /api/auth/register then force-activated (payment_status=paid, is_active=true) directly in MongoDB. Each was seeded with 1 painting, 1 notification, 1 ticket, 1 payment record, and 1 db.files entry. All test data prefixed with TEST_ and cleaned up in module-scope autouse teardown (scoped to the specific user_ids we created so xdist workers don't wipe each other's data).",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "test_account_deletion.py is the regression file for Play-Store deletion. It uses `pytestmark = pytest.mark.xdist_group(name=\"account_deletion\")` and tracks created user_ids for scoped cleanup — do NOT change cleanup to a broad TEST_* regex or cross-worker teardowns will wipe active fixtures. The suite skips real Razorpay verify (live keys) and force-activates artists directly in Mongo (db 'artis_db').",
+  "rca_of_issue": "No product issue found. The delete endpoint behaves exactly as required by the Play-Store data-deletion policy."
+}

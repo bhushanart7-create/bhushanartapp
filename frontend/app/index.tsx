@@ -82,6 +82,16 @@ export default function Landing() {
               <Feather name="shield" size={14} color={theme.colors.muted} />
               <Text style={styles.adminLinkText}>Admin Sign In</Text>
             </Pressable>
+
+            <View style={styles.legalRow}>
+              <Pressable testID="landing-privacy" onPress={() => router.push("/legal/privacy")}>
+                <Text style={styles.legalText}>Privacy Policy</Text>
+              </Pressable>
+              <Text style={styles.legalDot}>·</Text>
+              <Pressable testID="landing-terms" onPress={() => router.push("/legal/terms")}>
+                <Text style={styles.legalText}>Terms</Text>
+              </Pressable>
+            </View>
           </View>
         </ScrollView>
       </SafeAreaView>
@@ -155,4 +165,7 @@ const styles = StyleSheet.create({
   divider: { height: 1, backgroundColor: theme.colors.divider, marginVertical: theme.spacing.lg },
   adminLink: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6 },
   adminLinkText: { color: theme.colors.muted, fontSize: 13 },
+  legalRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, marginTop: theme.spacing.lg },
+  legalText: { color: theme.colors.muted, fontSize: 12, textDecorationLine: "underline" },
+  legalDot: { color: theme.colors.muted, fontSize: 12 },
 });
