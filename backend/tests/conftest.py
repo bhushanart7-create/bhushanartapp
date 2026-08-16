@@ -40,7 +40,7 @@ def api_client():
 @pytest.fixture(scope="session")
 def admin_token(api_client):
     r = api_client.post(f"{BASE_URL}/api/auth/admin/login",
-                        json={"email": "admin@artis.com", "password": "Admin@123"})
+                        json={"email": "admin@bhushanart.com", "password": "Admin@123"})
     assert r.status_code == 200, f"admin login failed: {r.status_code} {r.text}"
     return r.json()["token"]
 
@@ -60,6 +60,7 @@ def artist_ctx(api_client, mongo_db):
         "city": "Mumbai",
         "state": "MH",
         "pincode": "400001",
+        "agree_to_sell": True,
     }
     r = api_client.post(f"{BASE_URL}/api/auth/register", json=payload)
     assert r.status_code == 200, f"register failed: {r.text}"
@@ -108,6 +109,7 @@ def unpaid_artist_ctx(api_client):
         "city": "Delhi",
         "state": "DL",
         "pincode": "110001",
+        "agree_to_sell": True,
     }
     r = api_client.post(f"{BASE_URL}/api/auth/register", json=payload)
     assert r.status_code == 200

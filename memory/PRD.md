@@ -38,7 +38,19 @@ Mobile app for artists to register, pay a ₹499 registration fee (Razorpay), up
 - P2: File endpoint owner/role hardening; validate painting image_path ownership on create
 - P2: Registration-date filter on admin artists; painting-status filter on artist list export
 
-## Next Tasks
+## Next Tasks (Phase 2 — full marketplace)
+- Customer accounts/guest checkout, public catalog with search+filter, product detail, cart, wishlist, reviews, coupons, COD + Razorpay checkout, orders + tracking, Shiprocket (needs credentials), WhatsApp inquiry, artist multi-photo profile. Sale price = artist amount + 30%. Approved paintings go live for purchase.
+
+### Iteration 8 — Phase 1 marketplace groundwork (2026-08-14)
+- Admin email → **admin@bhushanart.com** (auto-migrates legacy admin@artis.com at startup).
+- **Custom registration amount** chosen by artist (min ₹1, default 499); Razorpay Payment Link uses it.
+- **Selling consent**: registration requires "agree to sell + 30% commission" checkbox (400 if not agreed); stores agree_to_sell + commission_percent=30; sends consent + welcome + admin-alert emails (fire-and-forget).
+- **Forgot/Reset password**: /auth/forgot-password (6-digit emailed code, no enumeration, 10-min TTL) + /auth/reset-password (single-use, max 5 attempts). Frontend 2-step screen linked from Login.
+- **Admin manage artists**: PATCH (edit) + DELETE (full purge) with confirm UI on artist detail.
+- Register emails made fire-and-forget to avoid 502 under email throttling.
+- Backend verified: 150/150 tests pass.
+
+## Historical
 - Offer feature-graphic generation + branded package name as next items on user request
 
 ### Iteration 7 — Play Store readiness: legal screens + account deletion (2026-08-14)

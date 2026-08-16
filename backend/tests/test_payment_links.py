@@ -117,6 +117,7 @@ class TestLinkStatus:
             "full_name": "No Link", "email": email, "mobile": "9820134567",
             "password": "pass1234", "pickup_address": "x", "city": "Pune",
             "state": "MH", "pincode": "411001",
+        "agree_to_sell": True,
         })
         assert r0.status_code == 200
         h = {"Authorization": f"Bearer {r0.json()['token']}"}
@@ -258,6 +259,7 @@ class TestPaymentGating:
             "full_name": "Fresh", "email": email, "mobile": "9823145670",
             "password": "pass1234", "pickup_address": "x", "city": "Pune",
             "state": "MH", "pincode": "411001",
+        "agree_to_sell": True,
         })
         assert r.status_code == 200
         u = r.json()["user"]

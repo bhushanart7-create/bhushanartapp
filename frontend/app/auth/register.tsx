@@ -18,6 +18,8 @@ export default function Register() {
   const [city, setCity] = useState("");
   const [state, setState] = useState("");
   const [pincode, setPin] = useState("");
+  const [amount, setAmount] = useState("499");
+  const [agree, setAgree] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
@@ -29,6 +31,15 @@ export default function Register() {
     }
     if (password.length < 6) {
       setError("Password must be at least 6 characters.");
+      return;
+    }
+    const amt = parseInt(amount, 10);
+    if (isNaN(amt) || amt < 1) {
+      setError("Enter a valid registration amount.");
+      return;
+    }
+    if (!agree) {
+      setError("Please agree to the selling terms (30% commission) to continue.");
       return;
     }
     setLoading(true);
@@ -43,6 +54,8 @@ export default function Register() {
         city,
         state,
         pincode,
+        registration_amount: amt,
+        agree_to_sell: true,
       });
       router.replace("/auth/payment");
     } catch (e: any) {
@@ -136,6 +149,31 @@ export default function Register() {
             />
           </View>
 
+          <Text style={styles.sectionHead}>Registration Fee</Text>
+          <View style={styles.field}>
+            <Text style={styles.label}>Amount you wish to pay (₹)</Text>
+            <TextInput
+              testID="register-amount"
+              keyboardType="number-pad"
+              value={amount}
+              onChangeText={setAmount}
+              style={styles.input}
+              placeholder="499"
+              placeholderTextColor={theme.colors.muted}
+            />
+            <Text style={styles.hint}>Minimum ₹1. You can pay any amount you wish to register.</Text>
+          </View>
+
+          <Pressable testID="agree-checkbox" style={styles.consentRow} onPress={() => setAgree((v) => !v)}>
+            <View style={[styles.checkbox, agree && styles.checkboxOn]}>
+              {agree && <Feather name="check" size={14} color="#fff" />}
+            </View>
+            <Text style={styles.consentText}>
+              I authorise Bhushan Art to list and sell my approved paintings, and I agree to a{" "}
+              <Text style={styles.consentBold}>30% commission</Text> on each sale (my price + 30% shown to buyers).
+            </Text>
+          </Pressable>
+
           {error && <Text testID="register-error" style={styles.error}>{error}</Text>}
 
           <Pressable
@@ -179,6 +217,12 @@ const styles = StyleSheet.create({
   },
   textarea: { height: 88, paddingTop: theme.spacing.md, textAlignVertical: "top" },
   error: { color: theme.colors.error, marginBottom: theme.spacing.md, fontSize: 13 },
+  hint: { color: theme.colors.muted, fontSize: 11, marginTop: 4 },
+  consentRow: { flexDirection: "row", alignItems: "flex-start", gap: theme.spacing.md, marginBottom: theme.spacing.lg, paddingVertical: theme.spacing.sm },
+  checkbox: { width: 24, height: 24, borderRadius: 6, borderWidth: 2, borderColor: theme.colors.borderStrong, alignItems: "center", justifyContent: "center", marginTop: 1 },
+  checkboxOn: { backgroundColor: theme.colors.brandPrimary, borderColor: theme.colors.brandPrimary },
+  consentText: { flex: 1, color: theme.colors.onSurfaceSecondary, fontSize: 13, lineHeight: 19 },
+  consentBold: { fontWeight: "700", color: theme.colors.onSurface },
   cta: {
     height: 56,
     borderRadius: theme.radius.md,

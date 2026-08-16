@@ -12,6 +12,7 @@ import { Logo } from "@/src/Logo";
 export default function Payment() {
   const router = useRouter();
   const { user, refresh, signOut } = useAuth();
+  const amt = (user as any)?.registration_amount || 499;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null);
@@ -105,12 +106,12 @@ export default function Payment() {
         <View style={styles.receipt}>
           <View style={styles.rowBetween}>
             <Text style={styles.rowLabel}>Registration Fee</Text>
-            <Text style={styles.rowValue}>₹499.00</Text>
+            <Text style={styles.rowValue}>₹{amt}.00</Text>
           </View>
           <View style={styles.divider} />
           <View style={styles.rowBetween}>
             <Text style={styles.totalLabel}>Total Payable</Text>
-            <Text style={styles.totalValue}>₹499</Text>
+            <Text style={styles.totalValue}>₹{amt}</Text>
           </View>
         </View>
 
@@ -143,7 +144,7 @@ export default function Payment() {
         >
           {loading || verifying ? <ActivityIndicator color="#fff" /> : (
             <>
-              <Text style={styles.ctaText}>Pay ₹499 with Razorpay</Text>
+              <Text style={styles.ctaText}>Pay ₹{amt} with Razorpay</Text>
               <Feather name="arrow-right" size={18} color={theme.colors.onBrandPrimary} />
             </>
           )}

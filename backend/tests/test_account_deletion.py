@@ -54,6 +54,7 @@ def _register_artist(session: requests.Session, tag: str) -> dict:
         "city": "Mumbai",
         "state": "MH",
         "pincode": "400001",
+        "agree_to_sell": True,
     }
     r = session.post(f"{BASE_URL}/api/auth/register", json=payload)
     assert r.status_code == 200, f"register failed: {r.status_code} {r.text}"
@@ -144,7 +145,7 @@ def db():
 @pytest.fixture(scope="module")
 def admin_token(s):
     r = s.post(f"{BASE_URL}/api/auth/admin/login",
-               json={"email": "admin@artis.com", "password": "Admin@123"})
+               json={"email": "admin@bhushanart.com", "password": "Admin@123"})
     assert r.status_code == 200, f"admin login failed: {r.text}"
     return r.json()["token"]
 
@@ -256,6 +257,7 @@ class TestRegression:
             "full_name": "TEST reg", "email": email, "mobile": "9876543210",
             "password": "pass1234", "pickup_address": "x",
             "city": "Mumbai", "state": "MH", "pincode": "400001",
+        "agree_to_sell": True,
         })
         assert r.status_code == 200
         j = r.json()

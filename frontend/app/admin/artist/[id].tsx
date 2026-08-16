@@ -15,6 +15,18 @@ export default function AdminArtistDetail() {
   const [a, setA] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  const doDelete = async () => {
+    setDeleting(true);
+    try {
+      await api(`/admin/artists/${id}`, { method: "DELETE" });
+      router.back();
+    } catch {
+      setDeleting(false);
+    }
+  };
 
   const load = useCallback(async () => {
     try {
@@ -135,6 +147,25 @@ export default function AdminArtistDetail() {
             </>
           )}
         </Pressable>
+
+        {!confirmDelete ? (
+          <Pressable testID="delete-artist" style={styles.deleteBtn} onPress={() => setConfirmDelete(true)}>
+            <Feather name="trash-2" size={16} color={theme.colors.error} />
+            <Text style={styles.deleteText}>Delete this artist</Text>
+          </Pressable>
+        ) : (
+          <View style={styles.confirmBox}>
+            <Text style={styles.confirmText}>Permanently delete this artist and all their data?</Text>
+            <View style={styles.confirmRow}>
+              <Pressable testID="cancel-delete-artist" style={styles.cancelBtn} onPress={() => setConfirmDelete(false)} disabled={deleting}>
+                <Text style={styles.cancelText}>Cancel</Text>
+              </Pressable>
+              <Pressable testID="confirm-delete-artist" style={styles.confirmDeleteBtn} onPress={doDelete} disabled={deleting}>
+                {deleting ? <ActivityIndicator color="#fff" /> : <Text style={styles.confirmDeleteText}>Delete</Text>}
+              </Pressable>
+            </View>
+          </View>
+        )}
       </ScrollView>
     </SafeAreaView>
   );
@@ -166,5 +197,14 @@ const styles = StyleSheet.create({
   pTitle: { fontSize: 14, fontWeight: "600", color: theme.colors.onSurface },
   exportBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: theme.spacing.sm, marginTop: theme.spacing.xl, height: 52, borderRadius: theme.radius.md, borderWidth: 1, borderColor: theme.colors.brand },
   exportText: { color: theme.colors.brand, fontWeight: "600", fontSize: 14 },
+  deleteBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: theme.spacing.sm, marginTop: theme.spacing.md, height: 52, borderRadius: theme.radius.md, borderWidth: 1, borderColor: theme.colors.error },
+  deleteText: { color: theme.colors.error, fontWeight: "600", fontSize: 14 },
+  confirmBox: { marginTop: theme.spacing.md, padding: theme.spacing.lg, borderRadius: theme.radius.md, backgroundColor: "#F5E6E6" },
+  confirmText: { color: theme.colors.error, fontSize: 14, marginBottom: theme.spacing.md, textAlign: "center" },
+  confirmRow: { flexDirection: "row", gap: theme.spacing.md },
+  cancelBtn: { flex: 1, height: 48, borderRadius: theme.radius.md, borderWidth: 1, borderColor: theme.colors.border, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.surface },
+  cancelText: { color: theme.colors.onSurface, fontWeight: "600" },
+  confirmDeleteBtn: { flex: 1, height: 48, borderRadius: theme.radius.md, backgroundColor: theme.colors.error, alignItems: "center", justifyContent: "center" },
+  confirmDeleteText: { color: "#fff", fontWeight: "700" },
   empty: { textAlign: "center", color: theme.colors.muted, marginTop: 40 },
 });

@@ -29,6 +29,7 @@ class TestArtistAuth:
             "full_name": "Flow Test", "email": email, "mobile": "9000000000",
             "password": "pass1234", "pickup_address": "addr", "city": "Pune",
             "state": "MH", "pincode": "411001",
+        "agree_to_sell": True,
         })
         assert r.status_code == 200
         data = r.json()
@@ -44,6 +45,7 @@ class TestArtistAuth:
             "full_name": "Dup", "email": email, "mobile": "9000000000",
             "password": "pass1234", "pickup_address": "a", "city": "P",
             "state": "MH", "pincode": "411001",
+        "agree_to_sell": True,
         })
         assert r2.status_code == 400
 

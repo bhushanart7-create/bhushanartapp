@@ -32,6 +32,7 @@ def _register_artist(api_client, base_url, prefix="tkt"):
         "city": "Mumbai",
         "state": "MH",
         "pincode": "400001",
+        "agree_to_sell": True,
     }
     r = api_client.post(f"{base_url}/api/auth/register", json=payload)
     assert r.status_code == 200, f"register failed: {r.status_code} {r.text}"
@@ -416,6 +417,7 @@ class TestRegistrationNonBlocking:
             "city": "Mumbai",
             "state": "MH",
             "pincode": "400001",
+        "agree_to_sell": True,
         })
         assert r.status_code == 200, r.text
         d = r.json()

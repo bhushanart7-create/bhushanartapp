@@ -76,6 +76,10 @@ export default function Login() {
 
           {error && <Text testID="login-error" style={styles.error}>{error}</Text>}
 
+          <Pressable testID="forgot-password-link" onPress={() => router.push("/auth/forgot-password")} style={{ alignSelf: "flex-end", marginBottom: theme.spacing.md }}>
+            <Text style={styles.linkStrong}>Forgot password?</Text>
+          </Pressable>
+
           <Pressable
             testID="login-submit"
             style={({ pressed }) => [styles.cta, (pressed || loading) && { opacity: 0.85 }]}

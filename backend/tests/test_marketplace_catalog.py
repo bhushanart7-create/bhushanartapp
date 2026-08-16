@@ -366,6 +366,7 @@ class TestRegistrationWelcomeEmail:
             "password": "pass1234",
             "pickup_address": "addr",
             "city": "Pune", "state": "MH", "pincode": "411001",
+        "agree_to_sell": True,
         }, timeout=30)
         assert r.status_code == 200, f"register failed: {r.status_code} {r.text[:300]}"
         j = r.json()

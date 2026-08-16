@@ -1,0 +1,52 @@
+{
+  "summary": "Backend-only Phase 1 marketplace expansion tests. New test_phase1_marketplace.py: 28/28 PASS covering (a) admin email migration — admin@bhushanart.com/Admin@123 works, admin@artis.com rejected 401, wrong password 401; (b) mandatory agree_to_sell — missing/false returns 400, success stores agree_to_sell=true, commission_percent=30 and registration_amount (custom 1500 persists, 0/absent fall back to 499, min 1 accepted); (c) forgot-password — 200/{ok:true} for BOTH bogus and existing emails, existing creates a password_resets record with code_hash+expires_at+attempts=0, bogus does NOT; (d) reset-password — wrong code 400 and increments attempts, seeded attempts>=5 returns 429 and purges record, expired returns 400 and purges, correct code returns 200 + old password 401 + new password login works, <6 chars new_password 400, absent record 400; (e) POST /api/payment/create-link uses artist's registration_amount — verified DB payment doc has amount=1500 amount_paise=150000; (f) admin PATCH /api/admin/artists/{id} updates all allowed fields (full_name, mobile, city, state, pincode, pickup_address, bio, is_active), never leaks password_hash, artist->403 unauth->401; (g) admin DELETE /api/admin/artists/{id} purges artists+paintings+notifications+tickets+payments+files, 404 for unknown, artist->403 unauth->401; (h) RBAC + regression smoke: /auth/me, unpaid painting create -> 402, artist cannot hit /admin/artists (403), unauth (401), admin/stats ok, /payment/link-status=none for new artist. Full regression suite: 150/150 PASS (previously flaky test_marketplace_catalog::test_extra_images_capped_at_9 now green as well).",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/auth/register", "issue": "Register performs 3 sequential awaited send_email_async calls (welcome, consent, admin-notify). Under Emergent email upstream rate-limiting / connect timeouts (observed 429s and ConnectTimeout=30s in backend.err.log), the request can exceed the ingress timeout and return 502. Intermittently reproduced during a full parallel run. Recommend making these emails fire-and-forget (asyncio.create_task) so email backpressure never blocks or fails registration."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phase1_marketplace.py",
+    "/app/test_reports/pytest/iteration_9_phase1.xml",
+    "/app/test_reports/pytest/iteration_9_full.xml"
+  ],
+  "action_items": [
+    "(Recommended, non-blocking) In server.py register handler, replace the three `await send_email_async(...)` calls with `asyncio.create_task(send_email_async(...))` (or gather them) so upstream email rate-limiting / connect timeouts (Emergent email 429 + 30s ConnectTimeout observed) cannot push registration past the ingress 60s window and cause a 502. Same pattern would help for other endpoints that fan out multiple best-effort emails (payment success, painting approve/reject).",
+    "No functional bugs found — Phase 1 behaviour matches the spec exactly."
+  ],
+  "critical_code_review_comments": [
+    "Admin migration (server.py:427-442): on startup migrates legacy admin@artis.com -> DEFAULT_ADMIN_EMAIL. Verified by test_old_admin_email_rejected + test_new_admin_email_login_works.",
+    "RegisterRequest (server.py:175-176) defaults agree_to_sell=False and registration_amount=None; server enforces `if not agree_to_sell: 400` and falls back to REGISTRATION_FEE when amount is None or <1 (server.py:536-539). Matches spec.",
+    "Forgot-password (server.py:628-649) always returns {ok: True} to avoid account enumeration and only writes to password_resets when the email exists — confirmed by test_nonexistent_email_returns_ok.",
+    "Reset-password (server.py:652-673) branches: no record -> 400; expired -> 400 + purge; attempts>=5 -> 429 + purge; bcrypt mismatch -> 400 + $inc attempts; short pwd -> 400; success -> update artists.password_hash + purge record. All branches covered.",
+    "Payment create-link (server.py:919-968) correctly derives amount from user.registration_amount (line 941) with REGISTRATION_FEE fallback and stores amount / amount_paise on the payment doc — verified with a custom 1500 registration.",
+    "Admin PATCH (server.py:1295-1304) uses AdminArtistUpdate whitelist (only 8 allowed fields) and returns doc without password_hash — enforced by projection.",
+    "Admin DELETE (server.py:1307-1326) purges paintings/notifications/tickets/payments/files/artist and best-effort deletes object-storage files first. Emits a farewell email best-effort.",
+    "Best-effort email pattern is CORRECTLY not blocking DB purge order, but the register() endpoint still awaits 3 emails sequentially which can starve request budget under upstream 429 — flagged in action_items."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phase1_marketplace.py (new)",
+    "/app/backend/tests/conftest.py (admin login email -> admin@bhushanart.com; added agree_to_sell=True to both artist fixtures)",
+    "/app/backend/tests/test_account_deletion.py (admin login email -> admin@bhushanart.com in TestRegression; register payloads gained agree_to_sell=True)",
+    "/app/backend/tests/test_tickets.py (register payloads gained agree_to_sell=True)",
+    "/app/backend/tests/test_marketplace_catalog.py (register payloads gained agree_to_sell=True)",
+    "/app/backend/tests/test_artis_backend.py (register payloads gained agree_to_sell=True)",
+    "/app/backend/tests/test_payment_links.py (register payloads gained agree_to_sell=True)"
+  ],
+  "success_rate": {
+    "backend": "100% (28/28 Phase 1 tests + 150/150 full suite)",
+    "frontend": "not tested (backend-only request)"
+  },
+  "seed_data_creation": "All test artists prefixed TEST_p1_* are cleaned up in a module-scope autouse teardown that scopes deletes to those user_ids/emails (artists + paintings + notifications + tickets + payments + files + password_resets). Reset-password happy path seeds a bcrypt-hashed 6-digit code directly into db.password_resets['artis_db'] and drives POST /api/auth/reset-password; the record is verified purged after success/429/expiry.",
+  "retest_needed": false,
+  "should_main_agent_self_test": false,
+  "context_for_next_testing_agent": "conftest.py now logs in with admin@bhushanart.com. All register payloads across tests include agree_to_sell=True (mandatory). To exercise reset-password happy path, seed a bcrypt(code) into db.password_resets: {email, code_hash, expires_at (UTC), attempts:0} before POSTing /api/auth/reset-password. Live Razorpay is used — never verify signatures with fake payloads; instead force-activate artists via direct DB update (payment_status='paid', is_active=True) as done in TestAdminArtistCRUD.test_delete_purges_artist_and_related. The Emergent email upstream frequently returns 429/timeouts — test_payment_links & register can sporadically 502 while emails are awaited; re-run to confirm before treating as a regression.",
+  "rca_of_issue": "No product bugs found. One reliability concern: /api/auth/register awaits three sequential Emergent email sends. When Emergent email is rate-limited (observed 429s and 30s ConnectTimeout in backend logs), the request can exceed ingress timeout -> 502. Reproduction: run the full pytest suite serially against a warm Emergent email quota; occasional 502 on register during peaks. Mitigation: convert `await send_email_async(...)` to `asyncio.create_task(send_email_async(...))` inside register() (and other fan-out endpoints) so email backpressure never blocks the response."
+}

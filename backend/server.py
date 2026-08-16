@@ -10,7 +10,7 @@ from typing import List, Optional
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from html import escape
-import os, uuid, logging, jwt, bcrypt, requests, io, mimetypes, hmac, hashlib
+import os, uuid, logging, jwt, bcrypt, requests, io, mimetypes, hmac, hashlib, asyncio
 
 from openpyxl import Workbook
 
@@ -172,6 +172,29 @@ class RegisterRequest(BaseModel):
     state: str
     pincode: str
     profile_photo_path: Optional[str] = None
+    registration_amount: Optional[int] = None
+    agree_to_sell: bool = False
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    code: str
+    new_password: str
+
+
+class AdminArtistUpdate(BaseModel):
+    full_name: Optional[str] = None
+    mobile: Optional[str] = None
+    city: Optional[str] = None
+    state: Optional[str] = None
+    pincode: Optional[str] = None
+    pickup_address: Optional[str] = None
+    bio: Optional[str] = None
+    is_active: Optional[bool] = None
 
 
 class LoginRequest(BaseModel):
@@ -282,6 +305,13 @@ async def send_email_async(to: Optional[str], subject: str, html: str):
     if not to:
         return
     await run_in_threadpool(_send_email_sync, to, subject, html)
+
+
+def fire_email(to: Optional[str], subject: str, html: str):
+    """Best-effort, non-blocking email — never delays or fails the request."""
+    if not to:
+        return
+    asyncio.create_task(send_email_async(to, subject, html))
 
 
 # ----- Razorpay -----
@@ -403,14 +433,22 @@ async def startup():
 
     existing = await db.admins.find_one({"email": DEFAULT_ADMIN_EMAIL})
     if not existing:
-        await db.admins.insert_one({
-            "user_id": str(uuid.uuid4()),
-            "email": DEFAULT_ADMIN_EMAIL,
-            "full_name": DEFAULT_ADMIN_NAME,
-            "password_hash": hash_password(DEFAULT_ADMIN_PASSWORD),
-            "created_at": iso(now_utc()),
-        })
-        logger.info(f"Seeded default admin: {DEFAULT_ADMIN_EMAIL}")
+        # Migrate legacy admin email if present
+        legacy = await db.admins.find_one({"email": "admin@artis.com"})
+        if legacy:
+            await db.admins.update_one({"user_id": legacy["user_id"]}, {"$set": {"email": DEFAULT_ADMIN_EMAIL}})
+            logger.info(f"Migrated admin email to {DEFAULT_ADMIN_EMAIL}")
+        else:
+            await db.admins.insert_one({
+                "user_id": str(uuid.uuid4()),
+                "email": DEFAULT_ADMIN_EMAIL,
+                "full_name": DEFAULT_ADMIN_NAME,
+                "password_hash": hash_password(DEFAULT_ADMIN_PASSWORD),
+                "created_at": iso(now_utc()),
+            })
+            logger.info(f"Seeded default admin: {DEFAULT_ADMIN_EMAIL}")
+
+    await db.password_resets.create_index("expires_at", expireAfterSeconds=0)
 
     await db.artists.create_index("email", unique=True)
     await db.admins.create_index("email", unique=True)
@@ -502,7 +540,10 @@ async def register(req: RegisterRequest):
     existing = await db.artists.find_one({"email": req.email})
     if existing:
         raise HTTPException(status_code=400, detail="Email already registered")
+    if not req.agree_to_sell:
+        raise HTTPException(status_code=400, detail="You must agree to the selling terms to register")
 
+    reg_amount = req.registration_amount if (req.registration_amount and req.registration_amount >= 1) else REGISTRATION_FEE
     artist_id = str(uuid.uuid4())
     doc = {
         "user_id": artist_id,
@@ -518,6 +559,9 @@ async def register(req: RegisterRequest):
         "profile_photo_path": req.profile_photo_path,
         "payment_status": "pending",  # pending | paid | failed
         "is_active": False,
+        "registration_amount": reg_amount,
+        "agree_to_sell": True,
+        "commission_percent": 30,
         "created_at": iso(now_utc()),
     }
     await db.artists.insert_one(doc)
@@ -529,10 +573,22 @@ async def register(req: RegisterRequest):
     # Welcome email on registration
     welcome = _email_shell("Welcome to Bhushan Art!", [
         f"Hi {escape(req.full_name)}, thank you for registering with Bhushan Art.",
-        f"To activate your account, please complete the one-time registration fee of ₹{REGISTRATION_FEE}.",
+        f"To activate your account, please complete your registration fee of ₹{reg_amount}.",
         "Once your payment is confirmed you can start submitting your paintings for review.",
     ])
-    await send_email_async(req.email, "Welcome to Bhushan Art — complete your registration", welcome)
+    fire_email(req.email, "Welcome to Bhushan Art — complete your registration", welcome)
+
+    # Selling permission / commission consent confirmation
+    consent = _email_shell("Selling Permission Confirmed", [
+        f"Hi {escape(req.full_name)}, thank you for authorising Bhushan Art to list and sell your paintings.",
+        "By registering you agreed to the following terms:",
+        "• Bhushan Art may list your approved paintings for sale within the app.",
+        "• A commission of 30% applies on each successful sale.",
+        "• Your listed price to customers will be your set amount plus the 30% commission.",
+        "• You can request removal of a listing or delete your account at any time.",
+        "If you did not agree to this, please contact bhushanart7@gmail.com immediately.",
+    ], accent="#3E7755")
+    fire_email(req.email, "Your Bhushan Art selling authorisation", consent)
 
     # Notify admin of new artist registration
     admin_html = _email_shell("New Artist Registered", [
@@ -541,9 +597,9 @@ async def register(req: RegisterRequest):
         f"Email: {escape(req.email)}",
         f"Mobile: {escape(req.mobile)}",
         f"City: {escape(req.city)}, {escape(req.state)} - {escape(req.pincode)}",
-        "Payment is pending until they complete the ₹499 registration fee.",
+        f"Chosen registration amount: ₹{reg_amount} (payment pending).",
     ], accent="#4A6C7B")
-    await send_email_async(OWNER_EMAIL, f"New artist registered: {req.full_name}", admin_html)
+    fire_email(OWNER_EMAIL, f"New artist registered: {req.full_name}", admin_html)
 
     return {"token": token, "user": doc}
 
@@ -574,6 +630,54 @@ async def admin_login(req: LoginRequest):
 async def me(user=Depends(get_current)):
     user.pop("password_hash", None)
     return user
+
+
+@api.post("/auth/forgot-password")
+async def forgot_password(req: ForgotPasswordRequest):
+    """Emails a 6-digit reset code. Always returns ok (does not reveal account existence)."""
+    artist = await db.artists.find_one({"email": req.email}, {"_id": 0, "full_name": 1, "email": 1})
+    if artist:
+        import secrets
+        code = f"{secrets.randbelow(1000000):06d}"
+        await db.password_resets.delete_many({"email": req.email})
+        await db.password_resets.insert_one({
+            "email": req.email,
+            "code_hash": hash_password(code),
+            "expires_at": now_utc() + timedelta(minutes=10),
+            "attempts": 0,
+            "created_at": iso(now_utc()),
+        })
+        html = _email_shell("Reset your password", [
+            f"Hi {escape(artist.get('full_name',''))}, use the code below to reset your Bhushan Art password.",
+            f"Your reset code is: <strong style='font-size:22px;letter-spacing:3px'>{code}</strong>",
+            "This code expires in 10 minutes. If you didn't request this, you can ignore this email.",
+        ])
+        await send_email_async(req.email, "Your Bhushan Art password reset code", html)
+    return {"ok": True, "message": "If an account exists, a reset code has been sent."}
+
+
+@api.post("/auth/reset-password")
+async def reset_password(req: ResetPasswordRequest):
+    rec = await db.password_resets.find_one({"email": req.email})
+    if not rec:
+        raise HTTPException(status_code=400, detail="Invalid or expired code")
+    exp = rec.get("expires_at")
+    if exp and exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    if exp and exp < now_utc():
+        await db.password_resets.delete_many({"email": req.email})
+        raise HTTPException(status_code=400, detail="Code expired, please request a new one")
+    if rec.get("attempts", 0) >= 5:
+        await db.password_resets.delete_many({"email": req.email})
+        raise HTTPException(status_code=429, detail="Too many attempts, request a new code")
+    if not verify_password(req.code, rec["code_hash"]):
+        await db.password_resets.update_one({"email": req.email}, {"$inc": {"attempts": 1}})
+        raise HTTPException(status_code=400, detail="Invalid code")
+    if len(req.new_password) < 6:
+        raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
+    await db.artists.update_one({"email": req.email}, {"$set": {"password_hash": hash_password(req.new_password)}})
+    await db.password_resets.delete_many({"email": req.email})
+    return {"ok": True, "message": "Password updated. You can now sign in."}
 
 
 @api.patch("/artist/profile")
@@ -841,6 +945,8 @@ async def create_payment_link(user=Depends(require_artist), public_base: Optiona
     base = public_base if (public_base and public_base.startswith("https://")) else None
     callback_url = f"{base.rstrip('/')}/api/payment/link-callback" if base else ""
     reference_id = f"reg_{uuid.uuid4().hex[:20]}"
+    reg_amount = int(user.get("registration_amount") or REGISTRATION_FEE)
+    amount_paise = reg_amount * 100
     customer = {
         "name": user["full_name"],
         "email": user["email"],
@@ -848,7 +954,7 @@ async def create_payment_link(user=Depends(require_artist), public_base: Optiona
     }
     link = await run_in_threadpool(
         _razorpay_create_payment_link,
-        REGISTRATION_AMOUNT_PAISE, customer,
+        amount_paise, customer,
         {"purpose": "registration", "artist_id": user["user_id"]},
         callback_url, reference_id,
     )
@@ -859,8 +965,8 @@ async def create_payment_link(user=Depends(require_artist), public_base: Optiona
         "reference_id": reference_id,
         "short_url": link.get("short_url"),
         "artist_id": user["user_id"],
-        "amount": REGISTRATION_FEE,
-        "amount_paise": REGISTRATION_AMOUNT_PAISE,
+        "amount": reg_amount,
+        "amount_paise": amount_paise,
         "currency": "INR",
         "status": "created",
         "created_at": iso(now_utc()),
@@ -1191,6 +1297,40 @@ async def admin_get_artist(artist_id: str, _=Depends(require_admin)):
     a["paintings"] = await db.paintings.find({"artist_id": artist_id}, {"_id": 0}).sort("created_at", -1).to_list(500)
     a["payments"] = await db.payments.find({"artist_id": artist_id}, {"_id": 0}).sort("created_at", -1).to_list(50)
     return a
+
+
+@api.patch("/admin/artists/{artist_id}")
+async def admin_update_artist(artist_id: str, update: AdminArtistUpdate, _=Depends(require_admin)):
+    a = await db.artists.find_one({"user_id": artist_id})
+    if not a:
+        raise HTTPException(status_code=404, detail="Not found")
+    upd = {k: v for k, v in update.model_dump().items() if v is not None}
+    if upd:
+        await db.artists.update_one({"user_id": artist_id}, {"$set": upd})
+    doc = await db.artists.find_one({"user_id": artist_id}, {"_id": 0, "password_hash": 0})
+    return doc
+
+
+@api.delete("/admin/artists/{artist_id}")
+async def admin_delete_artist(artist_id: str, _=Depends(require_admin)):
+    a = await db.artists.find_one({"user_id": artist_id}, {"_id": 0})
+    if not a:
+        raise HTTPException(status_code=404, detail="Not found")
+    files = await db.files.find({"owner_id": artist_id}, {"_id": 0, "path": 1}).to_list(2000)
+    for f in files:
+        await run_in_threadpool(_delete, f["path"])
+    await db.paintings.delete_many({"artist_id": artist_id})
+    await db.notifications.delete_many({"artist_id": artist_id})
+    await db.tickets.delete_many({"artist_id": artist_id})
+    await db.payments.delete_many({"artist_id": artist_id})
+    await db.files.delete_many({"owner_id": artist_id})
+    await db.artists.delete_one({"user_id": artist_id})
+    await send_email_async(a.get("email"), "Your Bhushan Art account was removed",
+                           _email_shell("Account Removed", [
+                               f"Hi {escape(a.get('full_name',''))}, your Bhushan Art artist account has been removed by the administrator.",
+                               "If you believe this was a mistake, contact bhushanart7@gmail.com.",
+                           ], accent="#A34141"))
+    return {"ok": True, "deleted": True}
 
 
 @api.get("/admin/paintings")
