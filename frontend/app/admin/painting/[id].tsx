@@ -32,6 +32,18 @@ export default function AdminPaintingDetail() {
     }
   };
 
+  const patch = async (body: any) => {
+    setActing(true);
+    try {
+      await api(`/admin/paintings/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+      await load();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setActing(false);
+    }
+  };
+
   const reject = async () => {
     if (!reason.trim()) { setError("Please enter a rejection reason."); return; }
     setActing(true);
@@ -86,10 +98,35 @@ export default function AdminPaintingDetail() {
           <Detail label="Medium" value={p.medium} />
           <Detail label="Size" value={p.size} />
           <Detail label="Year" value={String(p.year)} />
-          <Detail label="A.S.Q.A. Number" value={p.asqa_number} />
+          {p.art_style ? <Detail label="Art Style" value={p.art_style} /> : null}
+          <Detail label="Artist Price" value={p.artist_price != null ? `₹${Number(p.artist_price).toLocaleString("en-IN")}` : "—"} />
+          <Detail label="Customer Price (+30%)" value={p.customer_price != null ? `₹${Number(p.customer_price).toLocaleString("en-IN")}` : "—"} />
+          <Detail label="Available for Sale" value={p.is_available ? "Yes" : "No"} />
+          <Detail label="Published (Live)" value={p.is_published ? "Yes" : "No"} />
+          <Detail label="Quantity" value={String(p.quantity ?? 1)} />
           <Detail label="Description" value={p.description} />
           <Detail label="Pickup Address" value={p.pickup_address} />
           <Detail label="Submitted" value={new Date(p.created_at).toLocaleString()} />
+
+          {p.status === "approved" ? (
+            <View style={styles.manageBox}>
+              <Text style={styles.manageTitle}>Manage listing</Text>
+              <Pressable testID="toggle-available" style={styles.manageBtn} onPress={() => patch({ is_available: !p.is_available })} disabled={acting}>
+                <Feather name={p.is_available ? "eye-off" : "eye"} size={16} color={theme.colors.onSurface} />
+                <Text style={styles.manageBtnText}>{p.is_available ? "Mark as Not for Sale" : "Mark Available for Sale"}</Text>
+              </Pressable>
+              <Pressable testID="toggle-publish" style={styles.manageBtn} onPress={() => patch({ is_published: !p.is_published })} disabled={acting}>
+                <Feather name={p.is_published ? "cloud-off" : "upload-cloud"} size={16} color={theme.colors.onSurface} />
+                <Text style={styles.manageBtnText}>{p.is_published ? "Unpublish (hide from public)" : "Publish (make live)"}</Text>
+              </Pressable>
+              {(p.quantity ?? 1) > 0 ? (
+                <Pressable testID="mark-sold" style={styles.manageBtn} onPress={() => patch({ mark_sold: true })} disabled={acting}>
+                  <Feather name="check-square" size={16} color={theme.colors.onSurface} />
+                  <Text style={styles.manageBtnText}>Mark as Sold</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
         </View>
       </ScrollView>
 
@@ -185,4 +222,8 @@ const styles = StyleSheet.create({
   confirmRejectBtn: { flex: 2, height: 52, borderRadius: theme.radius.md, backgroundColor: theme.colors.error, alignItems: "center", justifyContent: "center" },
   confirmRejectText: { color: "#fff", fontWeight: "700" },
   empty: { textAlign: "center", color: theme.colors.muted, marginTop: 40 },
+  manageBox: { marginTop: theme.spacing.xl, padding: theme.spacing.md, borderWidth: 1, borderColor: theme.colors.border, borderRadius: theme.radius.md, gap: theme.spacing.sm },
+  manageTitle: { fontSize: 13, fontWeight: "800", letterSpacing: 0.5, color: theme.colors.onSurfaceSecondary, textTransform: "uppercase", marginBottom: theme.spacing.xs },
+  manageBtn: { flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: theme.spacing.md, paddingHorizontal: theme.spacing.md, borderWidth: 1, borderColor: theme.colors.border, borderRadius: theme.radius.sm },
+  manageBtnText: { fontSize: 14, color: theme.colors.onSurface, fontWeight: "500" },
 });

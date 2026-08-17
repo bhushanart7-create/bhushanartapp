@@ -42,7 +42,11 @@ export default function PaintingDetail() {
             <Detail label="Medium" value={p.medium} />
             <Detail label="Size" value={p.size} />
             <Detail label="Year of Creation" value={String(p.year)} />
-            <Detail label="A.S.Q.A. Number" value={p.asqa_number} />
+            {p.art_style ? <Detail label="Art Style" value={p.art_style} /> : null}
+            <Detail label="Your Price" value={p.artist_price != null ? `₹${Number(p.artist_price).toLocaleString("en-IN")}` : "—"} />
+            <Detail label="Customer Price (+30%)" value={p.customer_price != null ? `₹${Number(p.customer_price).toLocaleString("en-IN")}` : "—"} />
+            <Detail label="Available for Sale" value={p.is_available ? "Yes" : "No"} />
+            <Detail label="Published (Live)" value={p.is_published ? "Yes" : "No"} />
             <Detail label="Description" value={p.description} />
             <Detail label="Pickup Address" value={p.pickup_address} />
             <Detail label="Submitted" value={new Date(p.created_at).toLocaleString()} />

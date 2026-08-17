@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { View, Text, TextInput, StyleSheet, Pressable, ScrollView, KeyboardAvoidingView, Platform, ActivityIndicator, Linking } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -6,8 +6,8 @@ import { useRouter } from "expo-router";
 import * as ImagePicker from "expo-image-picker";
 import { Image } from "expo-image";
 import { theme } from "@/src/theme";
-import { api, uploadImage } from "@/src/api";
-import { ScreenHeader } from "@/src/components";
+import { api, uploadImage, publicApi } from "@/src/api";
+import { ScreenHeader, Dropdown, formatINR } from "@/src/components";
 
 type Media = { uri: string; path: string | null; uploading: boolean; kind: "image" | "video" };
 
@@ -22,10 +22,16 @@ export default function Upload() {
   const [size, setSize] = useState("");
   const [medium, setMedium] = useState("");
   const [year, setYear] = useState("");
-  const [asqa, setAsqa] = useState("");
   const [sku, setSku] = useState("");
   const [description, setDescription] = useState("");
+  const [story, setStory] = useState("");
+  const [artStyle, setArtStyle] = useState("");
   const [pickup, setPickup] = useState("");
+  // Classification
+  const [cats, setCats] = useState<any[]>([]);
+  const [categoryId, setCategoryId] = useState("");
+  const [subcategoryId, setSubcategoryId] = useState("");
+  const [isAvailable, setIsAvailable] = useState(true);
   // Pricing
   const [sellingPrice, setSellingPrice] = useState("");
   const [mrp, setMrp] = useState("");
@@ -47,6 +53,17 @@ export default function Upload() {
 
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    publicApi<any[]>("/public/categories").then(setCats).catch(() => {});
+  }, []);
+
+  const selectedCat = cats.find((c) => c.category_id === categoryId);
+  const customerPreview = (() => {
+    const v = Number(sellingPrice);
+    if (!sellingPrice || isNaN(v) || v <= 0) return null;
+    return Math.round(v * 1.3 * 100) / 100;
+  })();
 
   const ensurePermission = async () => {
     const cur = await ImagePicker.getMediaLibraryPermissionsAsync();
@@ -131,11 +148,15 @@ export default function Upload() {
         method: "POST",
         body: JSON.stringify({
           title, size, medium, year: yr, description,
-          asqa_number: asqa || sku || "N/A",
+          story: story || undefined,
+          art_style: artStyle || undefined,
           pickup_address: pickup,
           image_path: readyImages[0].path,
           extra_image_paths: readyImages.slice(1).map((m) => m.path),
           video_paths: videos.filter((m) => m.path).map((m) => m.path),
+          category_id: categoryId || undefined,
+          subcategory_id: subcategoryId || undefined,
+          is_available: isAvailable,
           sku_id: sku || undefined,
           selling_price: num(sellingPrice),
           mrp: num(mrp),
@@ -232,8 +253,8 @@ export default function Upload() {
           </View>
           <Field label="Medium *" value={medium} onChange={setMedium} placeholder="Oil on canvas" testID="p-medium" />
           <View style={styles.row}>
-            <Field label="A.S.Q.A. Number" value={asqa} onChange={setAsqa} flex testID="p-asqa" />
-            <Field label="Sku Id" value={sku} onChange={setSku} flex testID="p-sku" />
+            <Field label="Sku Id (optional)" value={sku} onChange={setSku} flex testID="p-sku" />
+            <Field label="Art Style" value={artStyle} onChange={setArtStyle} placeholder="Abstract, Realism…" flex testID="p-artstyle" />
           </View>
           <View style={styles.row}>
             <Field label="Colour" value={colour} onChange={setColour} flex testID="p-colour" />
@@ -241,12 +262,44 @@ export default function Upload() {
           </View>
           <Field label="Product Type" value={productType} onChange={setProductType} testID="p-producttype" />
           <Field label="Description *" value={description} onChange={setDescription} multiline testID="p-desc" />
+          <Field label="Story & Inspiration" value={story} onChange={setStory} multiline testID="p-story" />
+
+          <Text style={styles.section}>Category & Availability</Text>
+          <Dropdown
+            label="Category" testID="p-category" placeholder="Select a category"
+            value={categoryId}
+            options={cats.map((c) => ({ label: c.name, value: c.category_id }))}
+            onChange={(v) => { setCategoryId(v); setSubcategoryId(""); }}
+          />
+          <Dropdown
+            label="Subcategory" testID="p-subcategory" placeholder="Select a subcategory"
+            value={subcategoryId} disabled={!selectedCat}
+            options={(selectedCat?.subcategories || []).map((s: any) => ({ label: s.name, value: s.subcategory_id }))}
+            onChange={setSubcategoryId}
+          />
+          <View style={styles.toggleRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.toggleLabel}>Available for Sale</Text>
+              <Text style={styles.toggleHint}>If on, this goes live for purchase once the admin approves it.</Text>
+            </View>
+            <Pressable testID="p-available" onPress={() => setIsAvailable((v) => !v)} style={[styles.switch, isAvailable && styles.switchOn]}>
+              <View style={[styles.knob, isAvailable && styles.knobOn]} />
+            </Pressable>
+          </View>
 
           <Text style={styles.section}>Pricing</Text>
           <View style={styles.row}>
-            <Field label="Selling Price (₹)" value={sellingPrice} onChange={setSellingPrice} keyboardType="decimal-pad" flex testID="p-selling" />
+            <Field label="Your Price (₹) · Artist" value={sellingPrice} onChange={setSellingPrice} keyboardType="decimal-pad" flex testID="p-selling" />
             <Field label="MRP (₹)" value={mrp} onChange={setMrp} keyboardType="decimal-pad" flex testID="p-mrp" />
           </View>
+          {customerPreview !== null ? (
+            <View style={styles.priceHint} testID="customer-price-preview">
+              <Feather name="info" size={14} color={theme.colors.info} />
+              <Text style={styles.priceHintText}>
+                Customer will see <Text style={{ fontWeight: "800" }}>{formatINR(customerPreview)}</Text> (your price + 30% Bhushan Art).
+              </Text>
+            </View>
+          ) : null}
           <View style={styles.row}>
             <Field label="Cost Price (₹)" value={costPrice} onChange={setCostPrice} keyboardType="decimal-pad" flex testID="p-cost" />
             <Field label="Quantity" value={quantity} onChange={setQuantity} keyboardType="number-pad" flex testID="p-qty" />
@@ -334,6 +387,15 @@ const styles = StyleSheet.create({
   input: { minHeight: 50, borderWidth: 1, borderColor: theme.colors.border, borderRadius: theme.radius.md, paddingHorizontal: theme.spacing.lg, color: theme.colors.onSurface, fontSize: 15 },
   textarea: { minHeight: 80, paddingTop: theme.spacing.md, textAlignVertical: "top" },
   error: { color: theme.colors.error, fontSize: 13, marginTop: theme.spacing.md },
+  toggleRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing.md, marginTop: theme.spacing.sm },
+  toggleLabel: { fontSize: 15, fontWeight: "600", color: theme.colors.onSurface },
+  toggleHint: { fontSize: 12, color: theme.colors.muted, marginTop: 2 },
+  switch: { width: 52, height: 30, borderRadius: 15, backgroundColor: theme.colors.surfaceTertiary, padding: 3, justifyContent: "center" },
+  switchOn: { backgroundColor: theme.colors.success },
+  knob: { width: 24, height: 24, borderRadius: 12, backgroundColor: "#fff" },
+  knobOn: { alignSelf: "flex-end" },
+  priceHint: { flexDirection: "row", gap: 8, alignItems: "center", backgroundColor: "#EAF1F4", padding: theme.spacing.md, borderRadius: theme.radius.sm, marginTop: theme.spacing.xs },
+  priceHintText: { flex: 1, fontSize: 13, color: theme.colors.info, lineHeight: 18 },
   footer: { padding: theme.spacing.lg, borderTopWidth: 1, borderTopColor: theme.colors.divider, backgroundColor: theme.colors.surface },
   cta: { height: 56, borderRadius: theme.radius.md, backgroundColor: theme.colors.brandPrimary, alignItems: "center", justifyContent: "center" },
   ctaText: { color: theme.colors.onBrandPrimary, fontWeight: "600", fontSize: 16 },

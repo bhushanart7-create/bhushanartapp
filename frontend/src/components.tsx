@@ -1,9 +1,75 @@
 import React, { useState, useEffect } from "react";
-import { View, Text, Pressable, StyleSheet, ActivityIndicator } from "react-native";
+import { View, Text, Pressable, StyleSheet, ActivityIndicator, Modal, ScrollView } from "react-native";
 import { Image } from "expo-image";
 import { Feather } from "@expo/vector-icons";
 import { theme } from "@/src/theme";
 import { fileUrl } from "@/src/api";
+
+export function formatINR(n?: number | null): string {
+  if (n === undefined || n === null || isNaN(Number(n))) return "—";
+  return "₹" + Number(n).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+}
+
+export type Option = { label: string; value: string };
+
+export function Dropdown({
+  label, value, options, onChange, placeholder = "Select", testID, disabled,
+}: {
+  label?: string; value?: string | null; options: Option[];
+  onChange: (v: string) => void; placeholder?: string; testID?: string; disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = options.find((o) => o.value === value);
+  return (
+    <View style={{ marginBottom: theme.spacing.md }}>
+      {label ? <Text style={ddStyles.label}>{label}</Text> : null}
+      <Pressable
+        testID={testID}
+        style={[ddStyles.control, disabled && { opacity: 0.5 }]}
+        onPress={() => !disabled && setOpen(true)}
+      >
+        <Text style={[ddStyles.value, !selected && { color: theme.colors.muted }]} numberOfLines={1}>
+          {selected ? selected.label : placeholder}
+        </Text>
+        <Feather name="chevron-down" size={18} color={theme.colors.muted} />
+      </Pressable>
+      <Modal visible={open} transparent animationType="fade" onRequestClose={() => setOpen(false)}>
+        <Pressable style={ddStyles.backdrop} onPress={() => setOpen(false)}>
+          <View style={ddStyles.sheet}>
+            <Text style={ddStyles.sheetTitle}>{label || placeholder}</Text>
+            <ScrollView style={{ maxHeight: 360 }}>
+              {options.length === 0 ? (
+                <Text style={ddStyles.emptyOpt}>No options</Text>
+              ) : options.map((o) => (
+                <Pressable
+                  key={o.value}
+                  testID={`${testID}-opt-${o.value}`}
+                  style={ddStyles.opt}
+                  onPress={() => { onChange(o.value); setOpen(false); }}
+                >
+                  <Text style={[ddStyles.optText, o.value === value && { color: theme.colors.brand, fontWeight: "700" }]}>{o.label}</Text>
+                  {o.value === value ? <Feather name="check" size={16} color={theme.colors.brand} /> : null}
+                </Pressable>
+              ))}
+            </ScrollView>
+          </View>
+        </Pressable>
+      </Modal>
+    </View>
+  );
+}
+
+const ddStyles = StyleSheet.create({
+  label: { fontSize: 12, color: theme.colors.muted, marginBottom: theme.spacing.xs, letterSpacing: 0.3 },
+  control: { minHeight: 50, borderWidth: 1, borderColor: theme.colors.border, borderRadius: theme.radius.md, paddingHorizontal: theme.spacing.lg, flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  value: { fontSize: 15, color: theme.colors.onSurface, flex: 1, marginRight: 8 },
+  backdrop: { flex: 1, backgroundColor: "rgba(0,0,0,0.4)", justifyContent: "center", padding: theme.spacing.xl },
+  sheet: { backgroundColor: theme.colors.surface, borderRadius: theme.radius.lg, padding: theme.spacing.lg },
+  sheetTitle: { fontSize: 16, fontWeight: "700", color: theme.colors.onSurface, marginBottom: theme.spacing.md },
+  opt: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: theme.spacing.md, borderBottomWidth: 1, borderBottomColor: theme.colors.divider },
+  optText: { fontSize: 15, color: theme.colors.onSurface },
+  emptyOpt: { color: theme.colors.muted, paddingVertical: theme.spacing.md },
+});
 
 export function StatusPill({ status }: { status: string }) {
   const map: Record<string, { bg: string; fg: string; icon: any }> = {

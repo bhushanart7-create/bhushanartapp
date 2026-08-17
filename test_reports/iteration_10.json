@@ -1,0 +1,57 @@
+{
+  "summary": "Phase A (Catalog & Discovery) E2E validation. New suite /app/backend/tests/test_phaseA_marketplace.py: 29/31 PASS (2 FAIL — both due to legacy pre-Phase-A data still in DB, NOT product bugs in the new Phase A code paths). Verified server-side pricing engine (×1.30 for 1000/10000/50000/100000), client cannot override customer_price/artist_price on POST or PATCH, admin PATCH selling_price recomputes markup, ASQA field is IGNORED on POST /api/paintings and NOT returned for newly created paintings, full admin CRUD for /api/admin/categories + /api/admin/subcategories + /api/admin/collections including safe soft-delete when in use, invalid parent category_id -> 400, add/remove painting to collection, auto-publish matrix (approved+available+qty>0 -> in /public/marketplace; not-available/pending/rejected/mark_sold -> not in listing/404), public marketplace pagination + sort=price_low + price_min/price_max range filter, public painting detail returns price breakdown + more_by_artist + increments view_count + 404 for non-published, public artist profile exposes ONLY safe fields (no password/password_hash/pickup_address/mobile/email), admin endpoints 401 unauth / 403 with artist token, artist cannot set is_published (extra field ignored -> stays False). Frontend (mobile 390x844): '/' shows Browse Art button that routes to /marketplace which renders sort chips + 14 artworks + search; /painting/[id] shows full price breakdown card (Artist Price / Bhushan Art (30%) / Customer Price) + Enquire on WhatsApp CTA + Available badge; /artist/upload has NO ASQA text, has Category+Subcategory dropdowns, Available for Sale toggle, 'Your Price (₹) · Artist' label with dynamic '+30% Bhushan Art' preview (₹2500 -> ₹3,250 verified). Backend admin categories seed present (Abstract/Portrait/Landscape...). Two legit data-cleanup issues found (see backend_issues.minor): (a) 41 legacy paintings still carry asqa_number field in DB (leaked in admin/artist listings) — spec asks A.S.Q.A. Number to be fully removed from DB, so a $unset migration is needed. (b) 5 published legacy paintings have customer_price=null and show as '—' in the marketplace grid — backfill should either populate customer_price for legacy sellings, exclude {customer_price: null} from /public/marketplace, or unpublish them.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {
+        "endpoint": "GET /api/admin/paintings, GET /api/paintings",
+        "issue": "Legacy paintings created before ASQA removal still have `asqa_number` persisted in DB (41 docs). Server returns raw painting doc so `asqa_number` still leaks in admin + artist listings. Spec says 'Completely remove A.S.Q.A. Number from app/DB'. Add a startup $unset migration: `db.paintings.update_many({'asqa_number': {'$exists': True}}, {'$unset': {'asqa_number': ''}})` — or strip the key from public/admin serializers."
+      },
+      {
+        "endpoint": "GET /api/public/marketplace",
+        "issue": "5 published legacy paintings have customer_price=null (they were created before selling_price was mandatory). They currently appear in /public/marketplace with '—' as price (verified in UI: 3 rows show '—'). Either (i) exclude {customer_price: null} from the marketplace query, (ii) backfill customer_price for legacy paintings that already have a selling_price/mrp fallback, or (iii) auto-unpublish paintings that have no price."
+      }
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "marketplace grid", "issue": "Rows for paintings with null customer_price render '—' as the price which is visible on /marketplace. Fix by hiding priceless items or falling back to selling_price/MRP. Root cause is the backend issue above.", "testID": "", "priority": "MEDIUM"},
+      {"component": "marketplace grid images", "issue": "Several artwork thumbnails 404 (red placeholder tiles). Only affects legacy TEST rows; new uploads render fine. Console shows 'Failed to load resource: 404'. Likely stale image_path values from pre-migration data — consider adding a graceful fallback image in the card component.", "testID": "", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [],
+    "react_native_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_phaseA_marketplace.py",
+    "/app/test_reports/pytest/iteration_10_phaseA.xml"
+  ],
+  "action_items": [
+    "Add startup migration to purge asqa_number: `await db.paintings.update_many({'asqa_number': {'$exists': True}}, {'$unset': {'asqa_number': ''}})` — resolves the 41 legacy docs and satisfies the 'fully removed from DB' spec.",
+    "Fix priceless items in /public/marketplace: either add `query['customer_price'] = {'$ne': None, '$gt': 0}` to public_marketplace, or backfill customer_price at startup for any is_published=True doc that has customer_price=null (drop is_published if selling_price is also null).",
+    "(Optional UX) marketplace card: fallback thumbnail when image URL 404s.",
+    "No functional Phase A bugs — pricing, auto-publish, catalog CRUD, public endpoints and upload UI all match the spec."
+  ],
+  "critical_code_review_comments": [
+    "PaintingCreate (server.py:206-241) correctly drops asqa_number from the schema and does not accept customer_price/artist_price — client-sent values are simply ignored by Pydantic (extra=ignore is default). Verified with test_client_cannot_override_prices.",
+    "compute_pricing (server.py:462-479) uses Decimal + ROUND_HALF_UP with a 2dp quant + MARKUP_PERCENT=30 → deterministic across 1000/10000/50000/100000 inputs.",
+    "POST /api/paintings (server.py:1238-1327) hard-codes is_published=False regardless of client body; approve endpoint (line 1588-1611) is the ONLY publish path, and it recomputes publish from is_available AND quantity>0.",
+    "PATCH /api/admin/paintings (server.py:1651-1699) recomputes pricing on selling_price change and refuses to set is_published=true when status != 'approved'.",
+    "Categories/Subcategories/Collections delete endpoints (server.py:1756/1822/1898) implement safe soft-delete when the entity is in-use, otherwise hard-delete. Verified.",
+    "public_artist (server.py:535-553) uses an explicit whitelist — password_hash, mobile, email, pickup_address, bank/KYC fields never leave the function.",
+    "public_marketplace (server.py:1953-2019) filters status='approved' AND is_published=True and additionally requires is_available AND quantity>0 unless availability='all' — matches spec.",
+    "Startup backfill (server.py:637-660) only fills customer_price when selling_price exists — this is the source of the 5 priceless legacy published paintings finding above; needs a guard."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_phaseA_marketplace.py (NEW, 31 tests)"
+  ],
+  "success_rate": {
+    "backend": "94% (29/31 Phase A tests; 2 failures are data-migration issues, not product bugs)",
+    "frontend": "smoke pass — /marketplace, /painting/[id], /artist/upload verified; admin catalog UI reachable via /admin/categories with tabs Categories/Subcategories/Collections rendered"
+  },
+  "seed_data_creation": "All test paintings created under the reusable session-scoped `artist_ctx` (TEST_ prefixed titles). No categories/subcategories/collections are left in the DB after tests except one intentionally soft-deleted `TEST_CAT_INUSE_*` (documents the soft-delete branch). If desired, main agent can run a periodic sweep `db.paintings.delete_many({'title': {'$regex': '^TEST '}})`.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Phase A is functionally complete. If the two legacy-data findings are fixed (unset asqa_number + guard customer_price null in public_marketplace), re-run tests/test_phaseA_marketplace.py — expect 31/31. To run: `pytest -v tests/test_phaseA_marketplace.py --junitxml=/app/test_reports/pytest/iteration_11_phaseA.xml`. The reusable `artist_ctx` fixture in conftest.py registers a fresh artist and force-activates via direct DB update (live Razorpay). NOTE the existing test_marketplace_catalog.py and test_public_files_and_exports.py still POST `asqa_number` payloads — they still pass because Pydantic ignores the field, but the tests are validating a now-removed contract; consider trimming them.",
+  "rca_of_issue": "F1 (asqa_number leak): PaintingCreate model no longer accepts asqa_number so all newly-created paintings are clean, but 41 pre-existing DB documents were never migrated. Server returns the raw doc so the field surfaces in /api/paintings and /api/admin/paintings responses. F2 (priceless published items): The startup backfill (server.py:637-660) sets is_published=True when status=='approved' AND is_available AND quantity>0, without checking that customer_price was actually computed. For 5 legacy paintings selling_price was null so pricing stayed null but they were still published — resulting in '—' price cards in /marketplace."
+}

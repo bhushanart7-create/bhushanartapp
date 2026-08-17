@@ -4,6 +4,21 @@ export const TOKEN_KEY = "artis_auth_token";
 
 const BASE = (process.env.EXPO_PUBLIC_BACKEND_URL || "").replace(/\/$/, "");
 export const API_BASE = `${BASE}/api`;
+export const BACKEND_BASE = BASE;
+
+// Public (no-login) API — always attaches public_base so image URLs resolve to the public host
+export async function publicApi<T = any>(
+  path: string,
+  params: Record<string, any> = {},
+): Promise<T> {
+  const qs = new URLSearchParams();
+  qs.set("public_base", BASE);
+  Object.entries(params).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+  });
+  const sep = path.includes("?") ? "&" : "?";
+  return api<T>(`${path}${sep}${qs.toString()}`, { auth: false });
+}
 
 export async function getToken(): Promise<string | null> {
   const t = await storage.secureGet<string>(TOKEN_KEY, "");

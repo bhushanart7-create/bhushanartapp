@@ -56,12 +56,20 @@ export default function Landing() {
             </Text>
 
             <Pressable
-              testID="cta-register"
+              testID="cta-browse"
               style={({ pressed }) => [styles.ctaPrimary, pressed && { opacity: 0.85 }]}
+              onPress={() => router.push("/marketplace")}
+            >
+              <Feather name="grid" size={18} color={theme.colors.onBrandPrimary} />
+              <Text style={styles.ctaPrimaryText}>Browse Art</Text>
+            </Pressable>
+
+            <Pressable
+              testID="cta-register"
+              style={({ pressed }) => [styles.ctaSecondary, pressed && { opacity: 0.75 }]}
               onPress={() => router.push("/auth/register")}
             >
-              <Text style={styles.ctaPrimaryText}>Create Artist Account</Text>
-              <Feather name="arrow-right" size={18} color={theme.colors.onBrandPrimary} />
+              <Text style={styles.ctaSecondaryText}>Create Artist Account</Text>
             </Pressable>
 
             <Pressable

@@ -10,7 +10,8 @@ from typing import List, Optional
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from html import escape
-import os, uuid, logging, jwt, bcrypt, requests, io, mimetypes, hmac, hashlib, asyncio
+import os, uuid, logging, jwt, bcrypt, requests, io, mimetypes, hmac, hashlib, asyncio, re
+from decimal import Decimal, ROUND_HALF_UP
 
 from openpyxl import Workbook
 
@@ -208,15 +209,22 @@ class PaintingCreate(BaseModel):
     medium: str
     year: int
     description: str
-    asqa_number: str
     pickup_address: str
     image_path: str
     # Additional media
     extra_image_paths: List[str] = []   # up to 9 more (Image 2..10)
     video_paths: List[str] = []         # up to 2 videos
+    # Catalog / classification
+    category_id: Optional[str] = None
+    subcategory_id: Optional[str] = None
+    collection_ids: List[str] = []
+    is_available: bool = True            # Available for Sale toggle
+    art_style: Optional[str] = None
+    story: Optional[str] = None
+    keywords: Optional[str] = None
     # Marketplace / catalog fields (all optional)
     sku_id: Optional[str] = None
-    selling_price: Optional[float] = None
+    selling_price: Optional[float] = None   # This is the ARTIST price (customer = ×1.30)
     mrp: Optional[float] = None
     cost_price: Optional[float] = None
     quantity: Optional[int] = None
@@ -231,6 +239,46 @@ class PaintingCreate(BaseModel):
     return_condition: Optional[str] = None
     size_chart: Optional[str] = None
     hsn_code: Optional[str] = None
+
+
+class PaintingUpdate(BaseModel):
+    category_id: Optional[str] = None
+    subcategory_id: Optional[str] = None
+    collection_ids: Optional[List[str]] = None
+    is_available: Optional[bool] = None
+    selling_price: Optional[float] = None
+    quantity: Optional[int] = None
+    mark_sold: Optional[bool] = None
+    is_published: Optional[bool] = None
+
+
+class CategoryPayload(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: Optional[str] = ""
+    image_path: Optional[str] = None
+    slug: Optional[str] = None
+    display_order: Optional[int] = 0
+    is_active: Optional[bool] = True
+
+
+class SubcategoryPayload(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    category_id: str
+    description: Optional[str] = ""
+    image_path: Optional[str] = None
+    slug: Optional[str] = None
+    display_order: Optional[int] = 0
+    is_active: Optional[bool] = True
+
+
+class CollectionPayload(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: Optional[str] = ""
+    cover_image_path: Optional[str] = None
+    slug: Optional[str] = None
+    display_order: Optional[int] = 0
+    is_active: Optional[bool] = True
+    painting_ids: Optional[List[str]] = None
 
 
 class RejectRequest(BaseModel):
@@ -407,6 +455,104 @@ def public_file_url(base_url: str, path: Optional[str]) -> str:
     return f"{base}/api/public/file/{path}?sig={sig}"
 
 
+# ----- Pricing Engine (server-side source of truth) -----
+MARKUP_PERCENT = 30
+
+
+def compute_pricing(artist_price) -> Optional[dict]:
+    """Customer Price = Artist Price × 1.30. Uses Decimal for exact currency math."""
+    if artist_price is None:
+        return None
+    try:
+        ap = Decimal(str(artist_price))
+    except Exception:
+        return None
+    if ap < 0:
+        ap = Decimal("0")
+    q = Decimal("0.01")
+    markup = (ap * Decimal(MARKUP_PERCENT) / Decimal(100)).quantize(q, rounding=ROUND_HALF_UP)
+    customer = (ap + markup).quantize(q, rounding=ROUND_HALF_UP)
+    return {
+        "artist_price": float(ap.quantize(q, rounding=ROUND_HALF_UP)),
+        "markup_percentage": MARKUP_PERCENT,
+        "markup_amount": float(markup),
+        "customer_price": float(customer),
+    }
+
+
+def slugify(text: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    return s or uuid.uuid4().hex[:8]
+
+
+def _availability_state(p: dict) -> str:
+    """Human availability status for a painting."""
+    if not p.get("is_available", True):
+        return "unavailable"
+    if (p.get("quantity") if p.get("quantity") is not None else 1) <= 0:
+        return "sold"
+    return "available"
+
+
+def public_painting(p: dict, base_url: str, include_price_breakdown: bool = True) -> dict:
+    """Serialize a painting for public (no-login) consumption. Strips all private fields."""
+    all_imgs = ([p["image_path"]] if p.get("image_path") else []) + (p.get("extra_image_paths") or [])
+    images = [public_file_url(base_url, ip) for ip in all_imgs[:10]]
+    out = {
+        "painting_id": p.get("painting_id"),
+        "title": p.get("title"),
+        "artist_id": p.get("artist_id"),
+        "artist_name": p.get("artist_name"),
+        "image": images[0] if images else "",
+        "images": images,
+        "category_id": p.get("category_id"),
+        "subcategory_id": p.get("subcategory_id"),
+        "collection_ids": p.get("collection_ids") or [],
+        "medium": p.get("medium"),
+        "art_style": p.get("art_style"),
+        "size": p.get("size"),
+        "size_type": p.get("size_type"),
+        "colour": p.get("colour"),
+        "year": p.get("year"),
+        "description": p.get("description"),
+        "story": p.get("story"),
+        "keywords": p.get("keywords"),
+        "product_type": p.get("product_type") or "Painting",
+        "sku_id": p.get("sku_id"),
+        "quantity": p.get("quantity") if p.get("quantity") is not None else 1,
+        "availability": _availability_state(p),
+        "customer_price": p.get("customer_price"),
+        "view_count": p.get("view_count", 0),
+        "created_at": p.get("created_at"),
+    }
+    if include_price_breakdown:
+        out["artist_price"] = p.get("artist_price")
+        out["markup_percentage"] = p.get("markup_percentage", MARKUP_PERCENT)
+        out["markup_amount"] = p.get("markup_amount")
+    return out
+
+
+def public_artist(a: dict, base_url: str) -> dict:
+    """Serialize an artist for public profile. Never exposes private/sensitive fields."""
+    return {
+        "artist_id": a.get("user_id"),
+        "display_name": a.get("full_name"),
+        "bio": a.get("bio") or "",
+        "artist_statement": a.get("artist_statement") or "",
+        "city": a.get("city"),
+        "state": a.get("state"),
+        "profile_photo": public_file_url(base_url, a.get("profile_photo_path")),
+        "cover_photo": public_file_url(base_url, a.get("cover_photo_path")),
+        "art_style": a.get("art_style"),
+        "main_medium": a.get("main_medium"),
+        "years_experience": a.get("years_experience"),
+        "website": a.get("website"),
+        "instagram": a.get("instagram"),
+        "facebook": a.get("facebook"),
+        "youtube": a.get("youtube"),
+    }
+
+
 # ----- Notifications -----
 async def push_notification(artist_id: str, title: str, body: str, kind: str = "info"):
     n = {
@@ -452,6 +598,69 @@ async def startup():
 
     await db.artists.create_index("email", unique=True)
     await db.admins.create_index("email", unique=True)
+    await db.categories.create_index("slug")
+    await db.subcategories.create_index("category_id")
+    await db.paintings.create_index([("status", 1), ("is_published", 1)])
+    await db.paintings.create_index("category_id")
+    await db.paintings.create_index("artist_id")
+
+    await _seed_and_migrate()
+
+
+async def _seed_and_migrate():
+    """Seed starter categories and backfill pricing/publication on existing paintings (idempotent)."""
+    # Purge legacy A.S.Q.A. Number field from all paintings
+    await db.paintings.update_many({"asqa_number": {"$exists": True}}, {"$unset": {"asqa_number": ""}})
+
+    if await db.categories.count_documents({}) == 0:
+        seed = [
+            ("Abstract", ["Modern Abstract", "Geometric Abstract", "Abstract Landscape"]),
+            ("Portrait", ["Realistic Portrait", "Figurative", "Self Portrait"]),
+            ("Landscape", ["Nature Landscape", "Cityscape", "Seascape"]),
+            ("Modern", ["Contemporary", "Pop Art", "Minimalist"]),
+            ("Religious / Spiritual", ["Devotional", "Mythological", "Folk & Traditional"]),
+            ("Nature", ["Floral", "Wildlife", "Botanical"]),
+        ]
+        for order, (cname, subs) in enumerate(seed):
+            cid = str(uuid.uuid4())
+            await db.categories.insert_one({
+                "category_id": cid, "name": cname, "slug": slugify(cname),
+                "description": "", "image_path": None, "display_order": order,
+                "is_active": True, "created_at": iso(now_utc()),
+            })
+            for sorder, sname in enumerate(subs):
+                await db.subcategories.insert_one({
+                    "subcategory_id": str(uuid.uuid4()), "category_id": cid, "name": sname,
+                    "slug": slugify(sname), "description": "", "image_path": None,
+                    "display_order": sorder, "is_active": True, "created_at": iso(now_utc()),
+                })
+        logger.info("Seeded starter categories & subcategories")
+
+    # Backfill existing paintings with pricing + publication flags (only where missing)
+    async for p in db.paintings.find({"$or": [{"customer_price": {"$exists": False}},
+                                              {"is_published": {"$exists": False}}]}):
+        changes: dict = {}
+        pricing = compute_pricing(p.get("selling_price"))
+        if pricing and p.get("customer_price") is None:
+            changes.update({
+                "artist_price": pricing["artist_price"],
+                "selling_price": pricing["artist_price"],
+                "markup_percentage": pricing["markup_percentage"],
+                "markup_amount": pricing["markup_amount"],
+                "customer_price": pricing["customer_price"],
+            })
+        if "is_available" not in p:
+            changes["is_available"] = True
+        if "view_count" not in p:
+            changes["view_count"] = 0
+        if "quantity" not in p or p.get("quantity") is None:
+            changes["quantity"] = 1
+        if "is_published" not in p:
+            # Existing approved paintings should appear publicly (user choice)
+            qty = p.get("quantity") if p.get("quantity") is not None else 1
+            changes["is_published"] = (p.get("status") == "approved") and p.get("is_available", True) and qty > 0
+        if changes:
+            await db.paintings.update_one({"painting_id": p["painting_id"]}, {"$set": changes})
 
 
 # ============ ROUTES ============
@@ -1033,6 +1242,29 @@ async def payment_link_callback(
 async def create_painting(p: PaintingCreate, user=Depends(require_artist)):
     if not user.get("is_active"):
         raise HTTPException(status_code=402, detail="Payment required before uploading paintings")
+
+    # Validate category / subcategory relationship (server-side, never trust client)
+    category_id = None
+    subcategory_id = None
+    if p.category_id:
+        cat = await db.categories.find_one({"category_id": p.category_id, "is_active": True})
+        if not cat:
+            raise HTTPException(status_code=400, detail="Invalid or inactive category")
+        category_id = p.category_id
+        if p.subcategory_id:
+            sub = await db.subcategories.find_one(
+                {"subcategory_id": p.subcategory_id, "category_id": p.category_id, "is_active": True})
+            if not sub:
+                raise HTTPException(status_code=400, detail="Invalid subcategory for the selected category")
+            subcategory_id = p.subcategory_id
+
+    # Server-side pricing engine — selling_price is the ARTIST price
+    pricing = compute_pricing(p.selling_price) or {
+        "artist_price": None, "markup_percentage": MARKUP_PERCENT,
+        "markup_amount": None, "customer_price": None,
+    }
+
+    quantity = p.quantity if p.quantity is not None else 1
     doc = {
         "painting_id": str(uuid.uuid4()),
         "artist_id": user["user_id"],
@@ -1042,17 +1274,30 @@ async def create_painting(p: PaintingCreate, user=Depends(require_artist)):
         "medium": p.medium,
         "year": p.year,
         "description": p.description,
-        "asqa_number": p.asqa_number,
+        "story": p.story,
+        "keywords": p.keywords,
+        "art_style": p.art_style,
         "pickup_address": p.pickup_address,
         "image_path": p.image_path,
         "extra_image_paths": (p.extra_image_paths or [])[:9],
         "video_paths": (p.video_paths or [])[:2],
-        # Marketplace / catalog fields
-        "sku_id": p.sku_id or p.asqa_number,
-        "selling_price": p.selling_price,
+        # Classification
+        "category_id": category_id,
+        "subcategory_id": subcategory_id,
+        "collection_ids": p.collection_ids or [],
+        # Availability + publication
+        "is_available": bool(p.is_available),
+        "is_published": False,
+        "view_count": 0,
+        # Pricing (server-computed)
+        "selling_price": pricing["artist_price"],       # legacy field == artist price
+        "artist_price": pricing["artist_price"],
+        "markup_percentage": pricing["markup_percentage"],
+        "markup_amount": pricing["markup_amount"],
+        "customer_price": pricing["customer_price"],
         "mrp": p.mrp,
         "cost_price": p.cost_price,
-        "quantity": p.quantity if p.quantity is not None else 1,
+        "quantity": quantity,
         "pkg_length": p.pkg_length,
         "pkg_breadth": p.pkg_breadth,
         "pkg_height": p.pkg_height,
@@ -1064,6 +1309,7 @@ async def create_painting(p: PaintingCreate, user=Depends(require_artist)):
         "return_condition": p.return_condition,
         "size_chart": p.size_chart,
         "hsn_code": p.hsn_code,
+        "sku_id": p.sku_id or f"BA-{uuid.uuid4().hex[:8].upper()}",
         "status": "pending",
         "rejection_reason": None,
         "created_at": iso(now_utc()),
@@ -1347,9 +1593,13 @@ async def approve_painting(painting_id: str, _=Depends(require_admin)):
     p = await db.paintings.find_one({"painting_id": painting_id})
     if not p:
         raise HTTPException(status_code=404, detail="Not found")
+    # Auto-publish: approved + available for sale (in stock) => goes live publicly
+    qty = p.get("quantity") if p.get("quantity") is not None else 1
+    publish = bool(p.get("is_available", True)) and qty > 0
     await db.paintings.update_one(
         {"painting_id": painting_id},
-        {"$set": {"status": "approved", "rejection_reason": None, "reviewed_at": iso(now_utc())}},
+        {"$set": {"status": "approved", "rejection_reason": None,
+                  "is_published": publish, "reviewed_at": iso(now_utc())}},
     )
     await push_notification(p["artist_id"], "Painting approved",
                             f'Your painting "{p["title"]}" has been approved by the admin.',
@@ -1371,7 +1621,8 @@ async def reject_painting(painting_id: str, req: RejectRequest, _=Depends(requir
         raise HTTPException(status_code=404, detail="Not found")
     await db.paintings.update_one(
         {"painting_id": painting_id},
-        {"$set": {"status": "rejected", "rejection_reason": req.reason, "reviewed_at": iso(now_utc())}},
+        {"$set": {"status": "rejected", "rejection_reason": req.reason,
+                  "is_published": False, "reviewed_at": iso(now_utc())}},
     )
     await push_notification(p["artist_id"], "Painting rejected",
                             f'Your painting "{p["title"]}" was rejected. Reason: {req.reason}',
@@ -1399,8 +1650,426 @@ async def admin_payments(status: Optional[str] = None, _=Depends(require_admin))
     return items
 
 
-# ---- Excel export ----
-def _hyperlink(url: str):
+# ---- Admin: painting classification / availability / publication ----
+@api.patch("/admin/paintings/{painting_id}")
+async def admin_update_painting(painting_id: str, upd: PaintingUpdate, _=Depends(require_admin)):
+    p = await db.paintings.find_one({"painting_id": painting_id})
+    if not p:
+        raise HTTPException(status_code=404, detail="Not found")
+    changes: dict = {}
+    if upd.category_id is not None:
+        if upd.category_id == "":
+            changes["category_id"] = None
+        else:
+            cat = await db.categories.find_one({"category_id": upd.category_id})
+            if not cat:
+                raise HTTPException(status_code=400, detail="Invalid category")
+            changes["category_id"] = upd.category_id
+    if upd.subcategory_id is not None:
+        if upd.subcategory_id == "":
+            changes["subcategory_id"] = None
+        else:
+            cat_id = changes.get("category_id", p.get("category_id"))
+            sub = await db.subcategories.find_one({"subcategory_id": upd.subcategory_id, "category_id": cat_id})
+            if not sub:
+                raise HTTPException(status_code=400, detail="Subcategory does not belong to the category")
+            changes["subcategory_id"] = upd.subcategory_id
+    if upd.collection_ids is not None:
+        changes["collection_ids"] = upd.collection_ids
+    if upd.selling_price is not None:
+        pricing = compute_pricing(upd.selling_price)
+        if pricing:
+            changes.update({
+                "selling_price": pricing["artist_price"],
+                "artist_price": pricing["artist_price"],
+                "markup_percentage": pricing["markup_percentage"],
+                "markup_amount": pricing["markup_amount"],
+                "customer_price": pricing["customer_price"],
+            })
+    if upd.quantity is not None:
+        changes["quantity"] = upd.quantity
+    if upd.mark_sold is not None and upd.mark_sold:
+        changes["quantity"] = 0
+    if upd.is_available is not None:
+        changes["is_available"] = bool(upd.is_available)
+    if upd.is_published is not None:
+        # Can only publish an approved painting
+        if upd.is_published and p.get("status") != "approved":
+            raise HTTPException(status_code=400, detail="Only approved paintings can be published")
+        changes["is_published"] = bool(upd.is_published)
+    if changes:
+        await db.paintings.update_one({"painting_id": painting_id}, {"$set": changes})
+    return await db.paintings.find_one({"painting_id": painting_id}, {"_id": 0})
+
+
+# ---- Admin: Categories ----
+@api.post("/admin/categories")
+async def create_category(body: CategoryPayload, _=Depends(require_admin)):
+    slug = slugify(body.slug or body.name)
+    if await db.categories.find_one({"slug": slug}):
+        slug = f"{slug}-{uuid.uuid4().hex[:4]}"
+    doc = {
+        "category_id": str(uuid.uuid4()),
+        "name": body.name,
+        "slug": slug,
+        "description": body.description or "",
+        "image_path": body.image_path,
+        "display_order": body.display_order or 0,
+        "is_active": True if body.is_active is None else body.is_active,
+        "created_at": iso(now_utc()),
+    }
+    await db.categories.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/admin/categories")
+async def admin_list_categories(search: Optional[str] = None, active: Optional[bool] = None, _=Depends(require_admin)):
+    q: dict = {}
+    if active is not None:
+        q["is_active"] = active
+    if search:
+        q["name"] = {"$regex": search, "$options": "i"}
+    cats = await db.categories.find(q, {"_id": 0}).sort([("display_order", 1), ("name", 1)]).to_list(1000)
+    for c in cats:
+        c["subcategory_count"] = await db.subcategories.count_documents({"category_id": c["category_id"]})
+        c["painting_count"] = await db.paintings.count_documents({"category_id": c["category_id"]})
+    return cats
+
+
+@api.patch("/admin/categories/{category_id}")
+async def update_category(category_id: str, body: CategoryPayload, _=Depends(require_admin)):
+    c = await db.categories.find_one({"category_id": category_id})
+    if not c:
+        raise HTTPException(status_code=404, detail="Not found")
+    changes = {
+        "name": body.name,
+        "description": body.description or "",
+        "image_path": body.image_path,
+        "display_order": body.display_order or 0,
+    }
+    if body.is_active is not None:
+        changes["is_active"] = body.is_active
+    if body.slug:
+        changes["slug"] = slugify(body.slug)
+    await db.categories.update_one({"category_id": category_id}, {"$set": changes})
+    return await db.categories.find_one({"category_id": category_id}, {"_id": 0})
+
+
+@api.delete("/admin/categories/{category_id}")
+async def delete_category(category_id: str, _=Depends(require_admin)):
+    used = await db.paintings.count_documents({"category_id": category_id})
+    subs = await db.subcategories.count_documents({"category_id": category_id})
+    if used > 0 or subs > 0:
+        # Soft-delete to preserve existing relationships
+        await db.categories.update_one({"category_id": category_id}, {"$set": {"is_active": False}})
+        return {"ok": True, "soft_deleted": True, "reason": "in use by paintings/subcategories"}
+    await db.categories.delete_one({"category_id": category_id})
+    return {"ok": True, "deleted": True}
+
+
+# ---- Admin: Subcategories ----
+@api.post("/admin/subcategories")
+async def create_subcategory(body: SubcategoryPayload, _=Depends(require_admin)):
+    cat = await db.categories.find_one({"category_id": body.category_id})
+    if not cat:
+        raise HTTPException(status_code=400, detail="Parent category not found")
+    slug = slugify(body.slug or body.name)
+    doc = {
+        "subcategory_id": str(uuid.uuid4()),
+        "category_id": body.category_id,
+        "name": body.name,
+        "slug": slug,
+        "description": body.description or "",
+        "image_path": body.image_path,
+        "display_order": body.display_order or 0,
+        "is_active": True if body.is_active is None else body.is_active,
+        "created_at": iso(now_utc()),
+    }
+    await db.subcategories.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/admin/subcategories")
+async def admin_list_subcategories(category_id: Optional[str] = None, _=Depends(require_admin)):
+    q: dict = {}
+    if category_id:
+        q["category_id"] = category_id
+    subs = await db.subcategories.find(q, {"_id": 0}).sort([("display_order", 1), ("name", 1)]).to_list(2000)
+    for s in subs:
+        s["painting_count"] = await db.paintings.count_documents({"subcategory_id": s["subcategory_id"]})
+    return subs
+
+
+@api.patch("/admin/subcategories/{subcategory_id}")
+async def update_subcategory(subcategory_id: str, body: SubcategoryPayload, _=Depends(require_admin)):
+    s = await db.subcategories.find_one({"subcategory_id": subcategory_id})
+    if not s:
+        raise HTTPException(status_code=404, detail="Not found")
+    changes = {
+        "name": body.name,
+        "category_id": body.category_id,
+        "description": body.description or "",
+        "image_path": body.image_path,
+        "display_order": body.display_order or 0,
+    }
+    if body.is_active is not None:
+        changes["is_active"] = body.is_active
+    if body.slug:
+        changes["slug"] = slugify(body.slug)
+    await db.subcategories.update_one({"subcategory_id": subcategory_id}, {"$set": changes})
+    return await db.subcategories.find_one({"subcategory_id": subcategory_id}, {"_id": 0})
+
+
+@api.delete("/admin/subcategories/{subcategory_id}")
+async def delete_subcategory(subcategory_id: str, _=Depends(require_admin)):
+    used = await db.paintings.count_documents({"subcategory_id": subcategory_id})
+    if used > 0:
+        await db.subcategories.update_one({"subcategory_id": subcategory_id}, {"$set": {"is_active": False}})
+        return {"ok": True, "soft_deleted": True}
+    await db.subcategories.delete_one({"subcategory_id": subcategory_id})
+    return {"ok": True, "deleted": True}
+
+
+# ---- Admin: Collections ----
+@api.post("/admin/collections")
+async def create_collection(body: CollectionPayload, _=Depends(require_admin)):
+    slug = slugify(body.slug or body.name)
+    doc = {
+        "collection_id": str(uuid.uuid4()),
+        "name": body.name,
+        "slug": slug,
+        "description": body.description or "",
+        "cover_image_path": body.cover_image_path,
+        "display_order": body.display_order or 0,
+        "is_active": True if body.is_active is None else body.is_active,
+        "painting_ids": body.painting_ids or [],
+        "created_at": iso(now_utc()),
+    }
+    await db.collections_.insert_one(doc)
+    doc.pop("_id", None)
+    return doc
+
+
+@api.get("/admin/collections")
+async def admin_list_collections(_=Depends(require_admin)):
+    cols = await db.collections_.find({}, {"_id": 0}).sort([("display_order", 1), ("name", 1)]).to_list(1000)
+    for c in cols:
+        c["painting_count"] = len(c.get("painting_ids") or [])
+    return cols
+
+
+@api.patch("/admin/collections/{collection_id}")
+async def update_collection(collection_id: str, body: CollectionPayload, _=Depends(require_admin)):
+    c = await db.collections_.find_one({"collection_id": collection_id})
+    if not c:
+        raise HTTPException(status_code=404, detail="Not found")
+    changes = {
+        "name": body.name,
+        "description": body.description or "",
+        "cover_image_path": body.cover_image_path,
+        "display_order": body.display_order or 0,
+    }
+    if body.is_active is not None:
+        changes["is_active"] = body.is_active
+    if body.slug:
+        changes["slug"] = slugify(body.slug)
+    if body.painting_ids is not None:
+        changes["painting_ids"] = body.painting_ids
+    await db.collections_.update_one({"collection_id": collection_id}, {"$set": changes})
+    return await db.collections_.find_one({"collection_id": collection_id}, {"_id": 0})
+
+
+@api.post("/admin/collections/{collection_id}/paintings/{painting_id}")
+async def add_to_collection(collection_id: str, painting_id: str, _=Depends(require_admin)):
+    c = await db.collections_.find_one({"collection_id": collection_id})
+    if not c:
+        raise HTTPException(status_code=404, detail="Collection not found")
+    await db.collections_.update_one({"collection_id": collection_id}, {"$addToSet": {"painting_ids": painting_id}})
+    await db.paintings.update_one({"painting_id": painting_id}, {"$addToSet": {"collection_ids": collection_id}})
+    return {"ok": True}
+
+
+@api.delete("/admin/collections/{collection_id}/paintings/{painting_id}")
+async def remove_from_collection(collection_id: str, painting_id: str, _=Depends(require_admin)):
+    await db.collections_.update_one({"collection_id": collection_id}, {"$pull": {"painting_ids": painting_id}})
+    await db.paintings.update_one({"painting_id": painting_id}, {"$pull": {"collection_ids": collection_id}})
+    return {"ok": True}
+
+
+@api.delete("/admin/collections/{collection_id}")
+async def delete_collection(collection_id: str, _=Depends(require_admin)):
+    c = await db.collections_.find_one({"collection_id": collection_id})
+    if not c:
+        raise HTTPException(status_code=404, detail="Not found")
+    if c.get("painting_ids"):
+        await db.collections_.update_one({"collection_id": collection_id}, {"$set": {"is_active": False}})
+        return {"ok": True, "soft_deleted": True}
+    await db.collections_.delete_one({"collection_id": collection_id})
+    return {"ok": True, "deleted": True}
+
+
+# ============ PUBLIC (no-login) MARKETPLACE ============
+def _pub_base(public_base: Optional[str], request: Request) -> str:
+    if public_base and public_base.startswith("https://") and " " not in public_base:
+        return public_base
+    return str(request.base_url)
+
+
+@api.get("/public/categories")
+async def public_categories(request: Request, public_base: Optional[str] = None):
+    base = _pub_base(public_base, request)
+    cats = await db.categories.find({"is_active": True}, {"_id": 0}).sort([("display_order", 1), ("name", 1)]).to_list(1000)
+    subs = await db.subcategories.find({"is_active": True}, {"_id": 0}).sort([("display_order", 1), ("name", 1)]).to_list(2000)
+    subs_by_cat: dict = {}
+    for s in subs:
+        subs_by_cat.setdefault(s["category_id"], []).append({
+            "subcategory_id": s["subcategory_id"], "name": s["name"], "slug": s["slug"],
+            "image": public_file_url(base, s.get("image_path")),
+        })
+    out = []
+    for c in cats:
+        out.append({
+            "category_id": c["category_id"], "name": c["name"], "slug": c["slug"],
+            "description": c.get("description", ""),
+            "image": public_file_url(base, c.get("image_path")),
+            "subcategories": subs_by_cat.get(c["category_id"], []),
+            "painting_count": await db.paintings.count_documents(
+                {"category_id": c["category_id"], "status": "approved", "is_published": True}),
+        })
+    return out
+
+
+@api.get("/public/collections")
+async def public_collections(request: Request, public_base: Optional[str] = None):
+    base = _pub_base(public_base, request)
+    cols = await db.collections_.find({"is_active": True}, {"_id": 0}).sort([("display_order", 1), ("name", 1)]).to_list(1000)
+    return [{
+        "collection_id": c["collection_id"], "name": c["name"], "slug": c["slug"],
+        "description": c.get("description", ""),
+        "cover_image": public_file_url(base, c.get("cover_image_path")),
+        "painting_count": len(c.get("painting_ids") or []),
+    } for c in cols]
+
+
+@api.get("/public/marketplace")
+async def public_marketplace(
+    request: Request,
+    public_base: Optional[str] = None,
+    q: Optional[str] = None,
+    category_id: Optional[str] = None,
+    subcategory_id: Optional[str] = None,
+    collection_id: Optional[str] = None,
+    artist_id: Optional[str] = None,
+    medium: Optional[str] = None,
+    art_style: Optional[str] = None,
+    price_min: Optional[float] = None,
+    price_max: Optional[float] = None,
+    availability: Optional[str] = None,   # "available" | "all"
+    sort: str = "newest",
+    page: int = 1,
+    limit: int = 20,
+):
+    base = _pub_base(public_base, request)
+    page = max(1, page)
+    limit = max(1, min(60, limit))
+    query: dict = {"status": "approved", "is_published": True}
+    if availability != "all":
+        query["is_available"] = True
+        query["quantity"] = {"$gt": 0}
+    # A listed product must have a valid customer price
+    price_filter: dict = {"$ne": None, "$gt": 0}
+    if price_min is not None:
+        price_filter["$gte"] = price_min
+    if price_max is not None:
+        price_filter["$lte"] = price_max
+    query["customer_price"] = price_filter
+    if category_id:
+        query["category_id"] = category_id
+    if subcategory_id:
+        query["subcategory_id"] = subcategory_id
+    if collection_id:
+        query["collection_ids"] = collection_id
+    if artist_id:
+        query["artist_id"] = artist_id
+    if medium:
+        query["medium"] = {"$regex": medium, "$options": "i"}
+    if art_style:
+        query["art_style"] = {"$regex": art_style, "$options": "i"}
+    if q:
+        rx = {"$regex": q, "$options": "i"}
+        query["$or"] = [{"title": rx}, {"artist_name": rx}, {"description": rx},
+                        {"keywords": rx}, {"colour": rx}, {"medium": rx}]
+
+    sort_map = {
+        "newest": [("created_at", -1)],
+        "price_low": [("customer_price", 1)],
+        "price_high": [("customer_price", -1)],
+        "popularity": [("view_count", -1), ("created_at", -1)],
+    }
+    sort_spec = sort_map.get(sort, sort_map["newest"])
+
+    total = await db.paintings.count_documents(query)
+    cursor = db.paintings.find(query, {"_id": 0}).sort(sort_spec).skip((page - 1) * limit).limit(limit)
+    items = await cursor.to_list(limit)
+    return {
+        "total": total,
+        "page": page,
+        "limit": limit,
+        "pages": (total + limit - 1) // limit,
+        "items": [public_painting(p, base) for p in items],
+    }
+
+
+@api.get("/public/paintings/{painting_id}")
+async def public_painting_detail(painting_id: str, request: Request, public_base: Optional[str] = None):
+    base = _pub_base(public_base, request)
+    p = await db.paintings.find_one({"painting_id": painting_id, "status": "approved", "is_published": True}, {"_id": 0})
+    if not p:
+        raise HTTPException(status_code=404, detail="Painting not available")
+    await db.paintings.update_one({"painting_id": painting_id}, {"$inc": {"view_count": 1}})
+    out = public_painting(p, base)
+    # Category / subcategory / collection names
+    if p.get("category_id"):
+        cat = await db.categories.find_one({"category_id": p["category_id"]}, {"_id": 0, "name": 1, "slug": 1})
+        out["category"] = cat
+    if p.get("subcategory_id"):
+        sub = await db.subcategories.find_one({"subcategory_id": p["subcategory_id"]}, {"_id": 0, "name": 1, "slug": 1})
+        out["subcategory"] = sub
+    if p.get("collection_ids"):
+        cols = await db.collections_.find({"collection_id": {"$in": p["collection_ids"]}, "is_active": True},
+                                          {"_id": 0, "collection_id": 1, "name": 1, "slug": 1}).to_list(50)
+        out["collections"] = cols
+    # Artist mini-profile
+    artist = await db.artists.find_one({"user_id": p["artist_id"]}, {"_id": 0})
+    if artist:
+        out["artist"] = public_artist(artist, base)
+    # More by this artist (published)
+    more = await db.paintings.find(
+        {"artist_id": p["artist_id"], "status": "approved", "is_published": True,
+         "painting_id": {"$ne": painting_id}},
+        {"_id": 0}).sort("created_at", -1).limit(6).to_list(6)
+    out["more_by_artist"] = [public_painting(m, base, include_price_breakdown=False) for m in more]
+    return out
+
+
+@api.get("/public/artists/{artist_id}")
+async def public_artist_profile(artist_id: str, request: Request, public_base: Optional[str] = None):
+    base = _pub_base(public_base, request)
+    a = await db.artists.find_one({"user_id": artist_id}, {"_id": 0})
+    if not a:
+        raise HTTPException(status_code=404, detail="Artist not found")
+    paintings = await db.paintings.find(
+        {"artist_id": artist_id, "status": "approved", "is_published": True},
+        {"_id": 0}).sort("created_at", -1).to_list(500)
+    profile = public_artist(a, base)
+    profile["paintings"] = [public_painting(p, base, include_price_breakdown=False) for p in paintings]
+    profile["published_count"] = len(paintings)
+    return profile
+
+
+
     """Return an openpyxl HYPERLINK formula cell value so URLs are clickable/downloadable in Excel."""
     if not url:
         return ""
@@ -1417,7 +2086,7 @@ def _build_excel(artists, paintings_by_artist, payments_by_artist, base_url: str
         "Artist Name", "Email", "Mobile", "Artist Photo URL", "Pickup Address", "City", "State", "Pincode",
         "Registration Date", "Payment Status", "Payment ID", "Order ID", "Amount",
         "Painting Title", "Painting Image URL", "Painting Size", "Medium", "Year", "Description",
-        "A.S.Q.A. Number", "Painting Status", "Rejection Reason", "Painting Submission Date",
+        "Artist Price (₹)", "Customer Price (₹)", "Painting Status", "Rejection Reason", "Painting Submission Date",
     ]
     ws.append(headers)
     for a in artists:
@@ -1440,13 +2109,15 @@ def _build_excel(artists, paintings_by_artist, payments_by_artist, base_url: str
             pay.get("amount", ""),
         ]
         if not paintings:
-            ws.append(base + [""] * 10)
+            ws.append(base + [""] * 11)
         else:
             for p in paintings:
                 img_url = public_file_url(base_url, p.get("image_path"))
                 ws.append(base + [
                     p.get("title", ""), _hyperlink(img_url), p.get("size", ""), p.get("medium", ""),
-                    p.get("year", ""), p.get("description", ""), p.get("asqa_number", ""),
+                    p.get("year", ""), p.get("description", ""),
+                    p.get("artist_price") if p.get("artist_price") is not None else (p.get("selling_price") or ""),
+                    p.get("customer_price") if p.get("customer_price") is not None else "",
                     p.get("status", ""), p.get("rejection_reason") or "",
                     p.get("created_at", ""),
                 ])
@@ -1505,8 +2176,8 @@ def _build_catalog_excel(artists, paintings_by_artist, base_url: str) -> bytes:
             def _num(v):
                 return v if v is not None else ""
             row = [
-                p.get("sku_id") or p.get("asqa_number") or p.get("painting_id", ""),  # Sku Id
-                _num(p.get("selling_price")),                      # Selling Price
+                p.get("sku_id") or p.get("painting_id", ""),  # Sku Id
+                _num(p.get("customer_price")) if p.get("customer_price") is not None else _num(p.get("selling_price")),  # Selling Price (customer)
                 _num(p.get("mrp")),                                # MRP
                 _num(p.get("cost_price")),                         # Cost Price
                 _num(p.get("quantity")) if p.get("quantity") is not None else 1,  # Quantity

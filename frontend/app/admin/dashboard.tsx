@@ -42,6 +42,8 @@ export default function AdminDashboard() {
   const nav = [
     { label: "Manage Artists", desc: "View, search & filter artists", icon: "users", route: "/admin/artists" },
     { label: "Paintings", desc: "Review & approve submissions", icon: "image", route: "/admin/paintings", badge: stats?.pending_paintings },
+    { label: "Catalog", desc: "Categories, subcategories & collections", icon: "grid", route: "/admin/categories" },
+    { label: "View Marketplace", desc: "See the public storefront", icon: "shopping-bag", route: "/marketplace" },
     { label: "Support Tickets", desc: "Reply to artist queries", icon: "message-square", route: "/admin/tickets", badge: stats?.unanswered_tickets },
     { label: "Payments", desc: "Track registration payments", icon: "credit-card", route: "/admin/payments" },
     { label: "Excel Reports", desc: "Generate & download reports", icon: "file-text", route: "/admin/reports" },
