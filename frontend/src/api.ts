@@ -20,6 +20,40 @@ export async function publicApi<T = any>(
   return api<T>(`${path}${sep}${qs.toString()}`, { auth: false });
 }
 
+// ---------- Customer (shop) auth — separate token from artist/admin ----------
+export const CUSTOMER_TOKEN_KEY = "ba_customer_token";
+
+export async function getCustomerToken(): Promise<string | null> {
+  const t = await storage.secureGet<string>(CUSTOMER_TOKEN_KEY, "");
+  return t && t.length > 0 ? (t as string) : null;
+}
+export async function setCustomerToken(t: string): Promise<void> {
+  await storage.secureSet(CUSTOMER_TOKEN_KEY, t);
+}
+export async function clearCustomerToken(): Promise<void> {
+  await storage.secureRemove(CUSTOMER_TOKEN_KEY);
+}
+
+// Customer-authenticated API call. Attaches customer token + public_base (for image URLs).
+export async function capi<T = any>(
+  path: string,
+  opts: RequestInit & { params?: Record<string, any> } = {},
+): Promise<T> {
+  const t = await getCustomerToken();
+  const qs = new URLSearchParams();
+  qs.set("public_base", BASE);
+  Object.entries(opts.params || {}).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== "") qs.set(k, String(v));
+  });
+  const sep = path.includes("?") ? "&" : "?";
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(opts.headers as any),
+    ...(t ? { Authorization: `Bearer ${t}` } : {}),
+  };
+  return api<T>(`${path}${sep}${qs.toString()}`, { ...opts, headers, auth: false });
+}
+
 export async function getToken(): Promise<string | null> {
   const t = await storage.secureGet<string>(TOKEN_KEY, "");
   return t && t.length > 0 ? (t as string) : null;

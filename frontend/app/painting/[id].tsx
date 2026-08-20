@@ -8,6 +8,7 @@ import { theme, serifFont } from "@/src/theme";
 import { publicApi } from "@/src/api";
 import { formatINR } from "@/src/components";
 import { PaintingCard } from "@/src/PaintingCard";
+import { useShop } from "@/src/shop";
 
 const WHATSAPP = "919372531533";
 const { width } = Dimensions.get("window");
@@ -18,6 +19,7 @@ export default function PublicPaintingDetail() {
   const [p, setP] = useState<any>(null);
   const [loading, setLoading] = useState(true);
   const [active, setActive] = useState(0);
+  const { addToCart, isWishlisted, toggleWishlist } = useShop();
 
   useEffect(() => {
     publicApi<any>(`/public/paintings/${id}`).then(setP).catch(() => setP(null)).finally(() => setLoading(false));
@@ -26,6 +28,17 @@ export default function PublicPaintingDetail() {
   const enquire = () => {
     const msg = `Hi Bhushan Art, I'm interested in this painting:\n\n*${p.title}*\nArtist: ${p.artist_name}\nID: ${p.painting_id}\nPrice: ${formatINR(p.customer_price)}\n\nPlease share more details.`;
     Linking.openURL(`https://wa.me/${WHATSAPP}?text=${encodeURIComponent(msg)}`);
+  };
+
+  const cartItem = () => ({
+    painting_id: p.painting_id, title: p.title, artist_name: p.artist_name,
+    image: p.image || (p.images && p.images[0]) || "", customer_price: p.customer_price || 0,
+  });
+  const onAddToCart = () => { addToCart(cartItem()); router.push("/cart"); };
+  const onBuyNow = () => { addToCart(cartItem()); router.push("/checkout"); };
+  const onWishlist = async () => {
+    try { await toggleWishlist(p.painting_id); }
+    catch (e: any) { if (e.needLogin) router.push("/shop-login"); }
   };
 
   if (loading) {
@@ -146,10 +159,34 @@ export default function PublicPaintingDetail() {
       </ScrollView>
 
       <View style={styles.footer}>
-        <Pressable testID="whatsapp-enquire" style={styles.waBtn} onPress={enquire}>
-          <Feather name="message-circle" size={20} color="#fff" />
-          <Text style={styles.waText}>Enquire on WhatsApp</Text>
-        </Pressable>
+        {sold ? (
+          <View style={styles.soldFooter}>
+            <Text style={styles.soldFooterText}>This artwork is {p.availability === "sold" ? "sold" : "currently unavailable"}</Text>
+            <Pressable testID="whatsapp-enquire" style={styles.waBtnFull} onPress={enquire}>
+              <Feather name="message-circle" size={18} color="#fff" />
+              <Text style={styles.waText}>Enquire on WhatsApp</Text>
+            </Pressable>
+          </View>
+        ) : (
+          <>
+            <View style={styles.footerRow}>
+              <Pressable testID="wishlist-btn" style={styles.wishBtn} onPress={onWishlist}>
+                <Feather name="heart" size={20} color={isWishlisted(p.painting_id) ? theme.colors.brand : theme.colors.onSurface} />
+              </Pressable>
+              <Pressable testID="add-cart" style={styles.cartBtn} onPress={onAddToCart}>
+                <Feather name="shopping-bag" size={18} color={theme.colors.onSurface} />
+                <Text style={styles.cartText}>Add to Cart</Text>
+              </Pressable>
+              <Pressable testID="buy-now" style={styles.buyBtn} onPress={onBuyNow}>
+                <Text style={styles.buyText}>Buy Now</Text>
+              </Pressable>
+            </View>
+            <Pressable testID="whatsapp-enquire" style={styles.waRow} onPress={enquire}>
+              <Feather name="message-circle" size={16} color="#25D366" />
+              <Text style={styles.waRowText}>Enquire on WhatsApp</Text>
+            </Pressable>
+          </>
+        )}
       </View>
     </SafeAreaView>
   );
@@ -230,8 +267,18 @@ const styles = StyleSheet.create({
   avatarFallback: { alignItems: "center", justifyContent: "center" },
   artistName: { fontSize: 15, fontWeight: "700", color: theme.colors.onSurface },
   artistBio: { fontSize: 12, color: theme.colors.muted, marginTop: 2 },
-  footer: { position: "absolute", bottom: 0, left: 0, right: 0, padding: theme.spacing.lg, borderTopWidth: 1, borderTopColor: theme.colors.divider, backgroundColor: theme.colors.surface },
-  waBtn: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, height: 54, borderRadius: theme.radius.md, backgroundColor: "#25D366" },
+  footer: { position: "absolute", bottom: 0, left: 0, right: 0, padding: theme.spacing.lg, paddingBottom: theme.spacing.xl, borderTopWidth: 1, borderTopColor: theme.colors.divider, backgroundColor: theme.colors.surface },
+  footerRow: { flexDirection: "row", gap: theme.spacing.sm, alignItems: "center" },
+  wishBtn: { width: 52, height: 52, borderRadius: theme.radius.md, borderWidth: 1, borderColor: theme.colors.border, alignItems: "center", justifyContent: "center" },
+  cartBtn: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, height: 52, borderRadius: theme.radius.md, borderWidth: 1.5, borderColor: theme.colors.brand },
+  cartText: { color: theme.colors.onSurface, fontWeight: "700", fontSize: 15 },
+  buyBtn: { flex: 1, alignItems: "center", justifyContent: "center", height: 52, borderRadius: theme.radius.md, backgroundColor: theme.colors.brandPrimary },
+  buyText: { color: theme.colors.onBrandPrimary, fontWeight: "700", fontSize: 15 },
+  waRow: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, marginTop: theme.spacing.md },
+  waRowText: { color: "#1B8F4D", fontWeight: "600", fontSize: 13 },
+  soldFooter: { gap: theme.spacing.sm },
+  soldFooterText: { textAlign: "center", color: theme.colors.muted, fontSize: 13 },
+  waBtnFull: { flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8, height: 52, borderRadius: theme.radius.md, backgroundColor: "#25D366" },
   waText: { color: "#fff", fontWeight: "700", fontSize: 16 },
   emptyBox: { flex: 1, alignItems: "center", justifyContent: "center", gap: 8 },
   emptyTitle: { fontFamily: serifFont, fontSize: 18, color: theme.colors.onSurface },

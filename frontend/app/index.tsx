@@ -58,7 +58,7 @@ export default function Landing() {
             <Pressable
               testID="cta-browse"
               style={({ pressed }) => [styles.ctaPrimary, pressed && { opacity: 0.85 }]}
-              onPress={() => router.push("/marketplace")}
+              onPress={() => router.push("/shop")}
             >
               <Feather name="grid" size={18} color={theme.colors.onBrandPrimary} />
               <Text style={styles.ctaPrimaryText}>Browse Art</Text>

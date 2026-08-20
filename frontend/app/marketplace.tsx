@@ -2,7 +2,7 @@ import React, { useState, useCallback, useEffect } from "react";
 import { View, Text, StyleSheet, Pressable, FlatList, ActivityIndicator, TextInput, Modal, ScrollView } from "react-native";
 import { Feather } from "@expo/vector-icons";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { useRouter } from "expo-router";
+import { useRouter, useLocalSearchParams } from "expo-router";
 import { theme, serifFont } from "@/src/theme";
 import { publicApi } from "@/src/api";
 import { PaintingCard } from "@/src/PaintingCard";
@@ -19,6 +19,7 @@ type Cat = { category_id: string; name: string; subcategories: { subcategory_id:
 
 export default function Marketplace() {
   const router = useRouter();
+  const params = useLocalSearchParams<{ category_id?: string; subcategory_id?: string }>();
   const [items, setItems] = useState<any[]>([]);
   const [total, setTotal] = useState(0);
   const [pages, setPages] = useState(1);
@@ -31,8 +32,8 @@ export default function Marketplace() {
   const [filterOpen, setFilterOpen] = useState(false);
 
   const [cats, setCats] = useState<Cat[]>([]);
-  const [categoryId, setCategoryId] = useState<string>("");
-  const [subcategoryId, setSubcategoryId] = useState<string>("");
+  const [categoryId, setCategoryId] = useState<string>(params.category_id || "");
+  const [subcategoryId, setSubcategoryId] = useState<string>(params.subcategory_id || "");
   const [medium, setMedium] = useState("");
   const [priceMin, setPriceMin] = useState("");
   const [priceMax, setPriceMax] = useState("");

@@ -111,3 +111,17 @@ Marketplace upgrade built on top of existing app (no rebuild, no data loss).
 - Reusable: `Dropdown`, `formatINR` in components.tsx; `PaintingCard` in src.
 - **Tested**: testing_agent iteration_10 — backend 29/31 → both minor legacy-data issues then fixed. No auth/RBAC leaks, no 5xx.
 - **Phase B NOT started** (cart/checkout/wishlist/reviews/Shiprocket) — awaiting user go-ahead.
+
+---
+## PHASE B — Customer Shopping / E-commerce Website (COMPLETED)
+Customer storefront available on BOTH web (browser) and app (Expo) from the same backend — full data sync with the Admin app.
+
+- **Customer accounts + guest checkout**: `/api/customer/register|login|me` (JWT, role "customer", bcrypt). Frontend stores customer token separately (`ba_customer_token`) so it never clashes with artist/admin sessions. Guest checkout works with no login.
+- **Cart** (client-side, AsyncStorage-persisted via `src/shop.tsx` ShopProvider) + **Wishlist** (server-side, login required): `/api/customer/wishlist` GET/POST/DELETE.
+- **Checkout** with 3 methods: **Razorpay** (Orders API + Checkout; web uses checkout.js, native uses WebView `/api/orders/checkout`; verify via `/api/orders/verify` with signature + server-to-server payment check), **Cash on Delivery**, **WhatsApp order** (+91 93725 31533). Free shipping (₹0); delivery address collected. Server reprices every order from `painting.customer_price` (client cannot set price). Stock decrements on COD create / Razorpay verify; qty→0 sets is_available false (prevents overselling; 409 on out-of-stock).
+- **Orders**: `/api/orders` (my orders), `/api/orders/{id}` (detail + tracking timeline confirmed→packed→shipped→delivered). Admin manage: `/api/admin/orders` (+status filter), PATCH status → emails + notifies customer.
+- **Customer support tickets** reuse existing ticket+chat system (`owner_type:"customer"`): `/api/customer/tickets` + shared `/api/tickets/{id}`, `/reply`, `/close`; admin replies from the app; email alerts to admin@bhushanart.com.
+- **Storefront pages** (web+app): `/shop` (Home: hero, category chips, featured artworks, trust badges), `/marketplace` (Paintings), `/categories` (with expandable subcategory submenu), `/artists`, `/artist-profile/[id]`, `/painting/[id]` (Add to Cart / Buy Now / Wishlist / WhatsApp), `/cart`, `/checkout`, `/wishlist`, `/orders`, `/order/[id]`, `/contact` (WhatsApp +91 93725 31533, admin@bhushanart.com, bhushanart7@gmail.com), `/support-shop`, `/shop-login`. Shared `ShopHeader` nav (Home/Paintings/Categories/Artists/Contact/Support + cart badge/wishlist/account).
+- Reusable: `ShopProvider`/`useShop` (src/shop.tsx), `ShopHeader`, `OrderStatusBadge`, `capi()` customer-authed API client.
+- **Tested**: testing_agent iteration_11 — backend 26/26 pass, frontend all flows verified. Razorpay uses LIVE keys (no real payment in tests; order creation + signature rejection verified).
+- **Phase C NOT started** (Shiprocket shipping, reviews/ratings) — awaiting user go-ahead.

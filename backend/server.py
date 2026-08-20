@@ -141,11 +141,29 @@ async def get_current(creds: HTTPAuthorizationCredentials = Depends(security)):
 
     if role == "admin":
         user = await db.admins.find_one({"user_id": user_id}, {"_id": 0})
+    elif role == "customer":
+        user = await db.customers.find_one({"user_id": user_id}, {"_id": 0})
     else:
         user = await db.artists.find_one({"user_id": user_id}, {"_id": 0})
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
     user["role"] = role
+    return user
+
+
+async def optional_current(creds: HTTPAuthorizationCredentials = Depends(security)):
+    """Returns the user if a valid token is present, else None (for guest flows)."""
+    if not creds:
+        return None
+    try:
+        return await get_current(creds)
+    except HTTPException:
+        return None
+
+
+async def require_customer(user=Depends(get_current)):
+    if user["role"] != "customer":
+        raise HTTPException(status_code=403, detail="Customers only")
     return user
 
 
@@ -279,6 +297,56 @@ class CollectionPayload(BaseModel):
     display_order: Optional[int] = 0
     is_active: Optional[bool] = True
     painting_ids: Optional[List[str]] = None
+
+
+class CustomerRegister(BaseModel):
+    full_name: str
+    email: EmailStr
+    password: str = Field(min_length=6)
+    mobile: Optional[str] = ""
+
+
+class CustomerLogin(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class ShippingAddress(BaseModel):
+    name: str
+    phone: str
+    email: Optional[str] = None
+    line1: str
+    line2: Optional[str] = ""
+    city: str
+    state: str
+    pincode: str
+
+
+class OrderItemIn(BaseModel):
+    painting_id: str
+    quantity: int = Field(default=1, ge=1, le=50)
+
+
+class CreateOrderRequest(BaseModel):
+    items: List[OrderItemIn]
+    shipping_address: ShippingAddress
+    payment_method: str  # razorpay | cod | whatsapp
+
+
+class OrderVerifyRequest(BaseModel):
+    razorpay_order_id: str
+    razorpay_payment_id: str
+    razorpay_signature: str
+
+
+class CustomerTicketCreate(BaseModel):
+    subject: str
+    message: str
+    order_id: Optional[str] = None
+
+
+class OrderStatusUpdate(BaseModel):
+    status: str
 
 
 class RejectRequest(BaseModel):
@@ -598,6 +666,10 @@ async def startup():
 
     await db.artists.create_index("email", unique=True)
     await db.admins.create_index("email", unique=True)
+    await db.customers.create_index("email", unique=True)
+    await db.orders.create_index("order_id", unique=True)
+    await db.orders.create_index("customer_id")
+    await db.wishlists.create_index("customer_id")
     await db.categories.create_index("slug")
     await db.subcategories.create_index("category_id")
     await db.paintings.create_index([("status", 1), ("is_published", 1)])
@@ -2281,6 +2353,356 @@ async def export_tickets(_=Depends(require_admin)):
     return StreamingResponse(io.BytesIO(data),
                              media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                              headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+# ============ CUSTOMER ACCOUNTS, WISHLIST, ORDERS ============
+WHATSAPP_NUMBER = "919372531533"
+FREE_SHIPPING = 0.0
+
+
+@api.post("/customer/register")
+async def customer_register(req: CustomerRegister):
+    if await db.customers.find_one({"email": req.email}):
+        raise HTTPException(status_code=400, detail="Email already registered")
+    cid = str(uuid.uuid4())
+    doc = {
+        "user_id": cid,
+        "full_name": req.full_name,
+        "email": req.email,
+        "mobile": req.mobile or "",
+        "password_hash": hash_password(req.password),
+        "created_at": iso(now_utc()),
+    }
+    await db.customers.insert_one(doc)
+    token = create_token(cid, "customer")
+    doc.pop("password_hash", None); doc.pop("_id", None); doc["role"] = "customer"
+    fire_email(req.email, "Welcome to Bhushan Art",
+               _email_shell("Welcome to Bhushan Art", [
+                   f"Hi {escape(req.full_name)}, your account is ready.",
+                   "Browse original artworks and check out securely.",
+               ], accent="#B35B47"))
+    return {"token": token, "user": doc}
+
+
+@api.post("/customer/login")
+async def customer_login(req: CustomerLogin):
+    user = await db.customers.find_one({"email": req.email}, {"_id": 0})
+    if not user or not verify_password(req.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+    token = create_token(user["user_id"], "customer")
+    user.pop("password_hash", None); user["role"] = "customer"
+    return {"token": token, "user": user}
+
+
+@api.get("/customer/me")
+async def customer_me(user=Depends(require_customer)):
+    user.pop("password_hash", None)
+    return user
+
+
+# ---- Wishlist ----
+@api.get("/customer/wishlist")
+async def get_wishlist(request: Request, public_base: Optional[str] = None, user=Depends(require_customer)):
+    base = _pub_base(public_base, request)
+    ids = [w["painting_id"] for w in await db.wishlists.find({"customer_id": user["user_id"]}).to_list(500)]
+    if not ids:
+        return []
+    paintings = await db.paintings.find(
+        {"painting_id": {"$in": ids}, "status": "approved", "is_published": True}, {"_id": 0}).to_list(500)
+    return [public_painting(p, base, include_price_breakdown=False) for p in paintings]
+
+
+@api.post("/customer/wishlist/{painting_id}")
+async def add_wishlist(painting_id: str, user=Depends(require_customer)):
+    await db.wishlists.update_one(
+        {"customer_id": user["user_id"], "painting_id": painting_id},
+        {"$set": {"customer_id": user["user_id"], "painting_id": painting_id, "created_at": iso(now_utc())}},
+        upsert=True)
+    return {"ok": True}
+
+
+@api.delete("/customer/wishlist/{painting_id}")
+async def remove_wishlist(painting_id: str, user=Depends(require_customer)):
+    await db.wishlists.delete_one({"customer_id": user["user_id"], "painting_id": painting_id})
+    return {"ok": True}
+
+
+# ---- Orders ----
+async def _price_order_items(items: List[OrderItemIn]):
+    lines, total = [], 0.0
+    for it in items:
+        p = await db.paintings.find_one({"painting_id": it.painting_id, "status": "approved", "is_published": True})
+        if not p:
+            raise HTTPException(status_code=400, detail="One of the artworks is no longer available")
+        if not p.get("is_available", True) or (p.get("quantity") or 0) < it.quantity:
+            raise HTTPException(status_code=409, detail=f"'{p['title']}' is out of stock")
+        cp = p.get("customer_price")
+        if cp is None or cp <= 0:
+            raise HTTPException(status_code=400, detail=f"'{p['title']}' is not priced for sale")
+        line = round(float(cp) * it.quantity, 2)
+        total += line
+        lines.append({
+            "painting_id": p["painting_id"], "title": p["title"], "artist_id": p.get("artist_id"),
+            "artist_name": p.get("artist_name"), "image_path": p.get("image_path"),
+            "unit_price": float(cp), "quantity": it.quantity, "line_total": line,
+        })
+    return round(total, 2), lines
+
+
+async def _decrement_stock(lines):
+    for l in lines:
+        res = await db.paintings.find_one_and_update(
+            {"painting_id": l["painting_id"], "quantity": {"$gte": l["quantity"]}},
+            {"$inc": {"quantity": -l["quantity"]}})
+        if res:
+            newq = (res.get("quantity") or 0) - l["quantity"]
+            if newq <= 0:
+                await db.paintings.update_one({"painting_id": l["painting_id"]}, {"$set": {"is_available": False}})
+
+
+def _order_public(o: dict, base_url: str) -> dict:
+    o = {k: v for k, v in o.items() if k != "_id"}
+    for it in o.get("items", []):
+        it["image"] = public_file_url(base_url, it.get("image_path"))
+    return o
+
+
+async def _send_order_emails(order: dict):
+    cust_email = order.get("customer_email") or (order.get("shipping_address") or {}).get("email")
+    lines = "".join([f"• {escape(i['title'])} × {i['quantity']} — ₹{int(i['line_total'])}<br/>" for i in order["items"]])
+    body = [
+        f"Order ID: {order['order_id']}",
+        f"Payment: {order['payment_method'].upper()} — {order['status']}",
+        f"Items:<br/>{lines}",
+        f"Total: ₹{int(order['total'])} (Free shipping)",
+    ]
+    if cust_email:
+        fire_email(cust_email, f"Your Bhushan Art order {order['order_id']}",
+                   _email_shell("Thank you for your order!", body, accent="#3E7755"))
+    addr = order.get("shipping_address") or {}
+    fire_email(OWNER_EMAIL, f"New order {order['order_id']} ({order['payment_method']})",
+               _email_shell("New Order Received", body + [
+                   f"Customer: {escape(addr.get('name',''))} · {escape(addr.get('phone',''))}",
+                   f"Address: {escape(addr.get('line1',''))}, {escape(addr.get('city',''))}, {escape(addr.get('state',''))} - {escape(addr.get('pincode',''))}",
+               ], accent="#4A6C7B"))
+
+
+@api.post("/orders")
+async def create_order_public(req: CreateOrderRequest, request: Request,
+                              public_base: Optional[str] = None, user=Depends(optional_current)):
+    if req.payment_method not in ("razorpay", "cod", "whatsapp"):
+        raise HTTPException(status_code=400, detail="Invalid payment method")
+    total, lines = await _price_order_items(req.items)
+    grand = round(total + FREE_SHIPPING, 2)
+    customer = user if (user and user.get("role") == "customer") else None
+    app_order_id = "BA-ORD-" + uuid.uuid4().hex[:10].upper()
+    doc = {
+        "order_id": app_order_id,
+        "items": lines,
+        "subtotal": total,
+        "shipping": FREE_SHIPPING,
+        "total": grand,
+        "currency": "INR",
+        "shipping_address": req.shipping_address.dict(),
+        "payment_method": req.payment_method,
+        "customer_id": customer["user_id"] if customer else None,
+        "customer_name": (customer["full_name"] if customer else req.shipping_address.name),
+        "customer_email": (customer["email"] if customer else req.shipping_address.email),
+        "created_at": iso(now_utc()),
+        "updated_at": iso(now_utc()),
+        "history": [],
+    }
+
+    if req.payment_method == "cod":
+        doc["status"] = "cod_pending"
+        await db.orders.insert_one(doc)
+        await _decrement_stock(lines)
+        await _send_order_emails(doc)
+        return {"order_id": app_order_id, "status": "cod_pending", "total": grand}
+
+    if req.payment_method == "whatsapp":
+        doc["status"] = "enquiry"
+        await db.orders.insert_one(doc)
+        item_txt = "%0A".join([f"- {i['title']} x{i['quantity']}" for i in lines])
+        msg = f"Hi Bhushan Art, I'd like to order (ID {app_order_id}):%0A{item_txt}%0ATotal: Rs {int(grand)}"
+        return {"order_id": app_order_id, "status": "enquiry",
+                "whatsapp_url": f"https://wa.me/{WHATSAPP_NUMBER}?text={msg}"}
+
+    # razorpay
+    receipt = app_order_id[:39]
+    amount_paise = int(round(grand * 100))
+    rz = await run_in_threadpool(_razorpay_create_order, amount_paise, receipt,
+                                 {"purpose": "order", "app_order_id": app_order_id})
+    doc["status"] = "pending"
+    doc["razorpay_order_id"] = rz["id"]
+    doc["amount_paise"] = amount_paise
+    await db.orders.insert_one(doc)
+    return {
+        "order_id": app_order_id,
+        "razorpay_order_id": rz["id"],
+        "amount": amount_paise,
+        "currency": "INR",
+        "key_id": RAZORPAY_KEY_ID,
+    }
+
+
+@api.get("/orders/checkout")
+async def order_checkout_page(order: str = Query(...)):
+    """Razorpay checkout page for the app WebView (mobile)."""
+    o = await db.orders.find_one({"order_id": order}, {"_id": 0})
+    if not o or not o.get("razorpay_order_id"):
+        raise HTTPException(status_code=404, detail="Order not found")
+    addr = o.get("shipping_address") or {}
+    html = f"""<!DOCTYPE html><html><head>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<style>
+  body {{ margin:0; font-family:-apple-system,Arial,sans-serif; background:#FAFAFA; display:flex; flex-direction:column; align-items:center; justify-content:center; height:100vh; }}
+  .brand {{ font-size:22px; font-weight:bold; color:#B35B47; letter-spacing:1px; }}
+  .amt {{ font-size:40px; margin:12px 0; color:#1A1A1A; }}
+  .btn {{ margin-top:24px; background:#B35B47; color:#fff; border:none; padding:16px 32px; border-radius:12px; font-size:16px; font-weight:600; }}
+</style>
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+</head><body>
+<div style="text-align:center">
+  <div class="brand">BHUSHAN ART</div>
+  <div class="amt">&#8377;{int(o['total'])}</div>
+  <div>Complete your payment</div>
+  <button class="btn" id="payBtn" onclick="startPayment()">Pay Now</button>
+</div>
+<script>
+function post(msg) {{ if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(JSON.stringify(msg)); }}
+function startPayment() {{
+  var options = {{
+    key: "{RAZORPAY_KEY_ID}",
+    amount: "{o['amount_paise']}",
+    currency: "INR",
+    name: "Bhushan Art",
+    description: "Order {o['order_id']}",
+    order_id: "{o['razorpay_order_id']}",
+    prefill: {{ name: "{escape(addr.get('name',''))}", contact: "{escape(addr.get('phone',''))}", email: "{escape(addr.get('email') or '')}" }},
+    theme: {{ color: "#B35B47" }},
+    handler: function (response) {{
+      post({{ event: "success", razorpay_order_id: response.razorpay_order_id, razorpay_payment_id: response.razorpay_payment_id, razorpay_signature: response.razorpay_signature }});
+    }},
+    modal: {{ ondismiss: function () {{ post({{ event: "dismiss" }}); }} }}
+  }};
+  var rzp = new Razorpay(options);
+  rzp.on('payment.failed', function (resp) {{ post({{ event: "failed", description: resp.error && resp.error.description }}); }});
+  rzp.open();
+}}
+window.onload = function() {{ setTimeout(startPayment, 400); }};
+</script>
+</body></html>"""
+    return Response(content=html, media_type="text/html")
+
+
+@api.post("/orders/verify")
+async def verify_order_payment(req: OrderVerifyRequest):
+    order = await db.orders.find_one({"razorpay_order_id": req.razorpay_order_id})
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.get("status") == "paid":
+        return {"status": "paid", "order_id": order["order_id"]}
+    if not _verify_signature(req.razorpay_order_id, req.razorpay_payment_id, req.razorpay_signature):
+        raise HTTPException(status_code=400, detail="Invalid payment signature")
+    pay = await run_in_threadpool(_razorpay_get_payment, req.razorpay_payment_id)
+    if (pay.get("order_id") != req.razorpay_order_id
+            or pay.get("amount") != order.get("amount_paise")
+            or pay.get("status") not in {"authorized", "captured"}):
+        raise HTTPException(status_code=400, detail="Payment does not match order")
+    updated = await db.orders.find_one_and_update(
+        {"order_id": order["order_id"], "status": {"$ne": "paid"}},
+        {"$set": {"status": "paid", "razorpay_payment_id": req.razorpay_payment_id,
+                  "paid_at": iso(now_utc()), "updated_at": iso(now_utc())}},
+        return_document=True)
+    if updated:
+        await _decrement_stock(order["items"])
+        await _send_order_emails({**order, "status": "paid"})
+    return {"status": "paid", "order_id": order["order_id"]}
+
+
+@api.get("/orders")
+async def my_orders(request: Request, public_base: Optional[str] = None, user=Depends(require_customer)):
+    base = _pub_base(public_base, request)
+    items = await db.orders.find({"customer_id": user["user_id"]}).sort("created_at", -1).to_list(500)
+    return [_order_public(o, base) for o in items]
+
+
+@api.get("/orders/{order_id}")
+async def get_order(order_id: str, request: Request, public_base: Optional[str] = None, user=Depends(optional_current)):
+    base = _pub_base(public_base, request)
+    o = await db.orders.find_one({"order_id": order_id})
+    if not o:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if o.get("customer_id") and user and user.get("role") == "customer" and o["customer_id"] != user["user_id"]:
+        raise HTTPException(status_code=403, detail="Forbidden")
+    return _order_public(o, base)
+
+
+# ---- Customer support tickets (reuse tickets collection) ----
+@api.post("/customer/tickets")
+async def customer_create_ticket(req: CustomerTicketCreate, user=Depends(require_customer)):
+    subject = req.subject if not req.order_id else f"{req.subject} (Order {req.order_id})"
+    ticket = {
+        "ticket_id": str(uuid.uuid4()),
+        "artist_id": user["user_id"],          # reused as owner_id for existing endpoints
+        "owner_type": "customer",
+        "artist_name": user["full_name"],
+        "artist_email": user["email"],
+        "subject": subject,
+        "status": "open",
+        "last_sender": "artist",
+        "messages": [_ticket_msg("artist", req.message)],
+        "created_at": iso(now_utc()),
+        "updated_at": iso(now_utc()),
+    }
+    await db.tickets.insert_one(ticket)
+    ticket.pop("_id", None)
+    fire_email(OWNER_EMAIL, f"New customer support query: {subject}",
+               _email_shell("New Customer Query", [
+                   f"Customer: {escape(user['full_name'])} ({escape(user['email'])})",
+                   f"Subject: {escape(subject)}",
+                   f"Message: {escape(req.message)}",
+               ], accent="#4A6C7B"))
+    return ticket
+
+
+@api.get("/customer/tickets")
+async def customer_my_tickets(user=Depends(require_customer)):
+    return await db.tickets.find({"artist_id": user["user_id"], "owner_type": "customer"}, {"_id": 0}).sort("updated_at", -1).to_list(500)
+
+
+# ---- Admin orders ----
+@api.get("/admin/orders")
+async def admin_orders(request: Request, status: Optional[str] = None, public_base: Optional[str] = None, _=Depends(require_admin)):
+    base = _pub_base(public_base, request)
+    q: dict = {}
+    if status:
+        q["status"] = status
+    items = await db.orders.find(q).sort("created_at", -1).to_list(1000)
+    return [_order_public(o, base) for o in items]
+
+
+@api.patch("/admin/orders/{order_id}")
+async def admin_update_order(order_id: str, upd: OrderStatusUpdate, _=Depends(require_admin)):
+    valid = {"pending", "paid", "cod_pending", "enquiry", "confirmed", "packed", "shipped", "delivered", "cancelled", "payment_failed"}
+    if upd.status not in valid:
+        raise HTTPException(status_code=400, detail="Invalid status")
+    o = await db.orders.find_one({"order_id": order_id})
+    if not o:
+        raise HTTPException(status_code=404, detail="Order not found")
+    await db.orders.update_one({"order_id": order_id},
+                               {"$set": {"status": upd.status, "updated_at": iso(now_utc())},
+                                "$push": {"history": {"status": upd.status, "at": iso(now_utc())}}})
+    cust_email = o.get("customer_email") or (o.get("shipping_address") or {}).get("email")
+    if cust_email:
+        fire_email(cust_email, f"Order {order_id} update: {upd.status}",
+                   _email_shell("Your order status changed", [
+                       f"Order {order_id} is now: {upd.status.upper()}.",
+                   ], accent="#3E7755"))
+    if o.get("customer_id"):
+        await push_notification(o["customer_id"], "Order update", f"Order {order_id} is now {upd.status}.", kind="info")
+    return {"ok": True, "status": upd.status}
 
 
 app.include_router(api)
