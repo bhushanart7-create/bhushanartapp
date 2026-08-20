@@ -2090,7 +2090,7 @@ async def public_marketplace(
         "page": page,
         "limit": limit,
         "pages": (total + limit - 1) // limit,
-        "items": [public_painting(p, base) for p in items],
+        "items": [public_painting(p, base, include_price_breakdown=False) for p in items],
     }
 
 
@@ -2101,7 +2101,7 @@ async def public_painting_detail(painting_id: str, request: Request, public_base
     if not p:
         raise HTTPException(status_code=404, detail="Painting not available")
     await db.paintings.update_one({"painting_id": painting_id}, {"$inc": {"view_count": 1}})
-    out = public_painting(p, base)
+    out = public_painting(p, base, include_price_breakdown=False)
     # Category / subcategory / collection names
     if p.get("category_id"):
         cat = await db.categories.find_one({"category_id": p["category_id"]}, {"_id": 0, "name": 1, "slug": 1})

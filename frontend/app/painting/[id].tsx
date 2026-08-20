@@ -99,15 +99,13 @@ export default function PublicPaintingDetail() {
             </View>
           ) : null}
 
-          {/* Price breakdown */}
+          {/* Final price only — commission is never shown to customers */}
           <View style={styles.priceCard}>
-            <Row label="Artist Price" value={formatINR(p.artist_price)} />
-            <Row label={`Bhushan Art (${p.markup_percentage || 30}%)`} value={formatINR(p.markup_amount)} />
-            <View style={styles.priceDivider} />
             <View style={styles.priceRow}>
-              <Text style={styles.priceTotalLabel}>Customer Price</Text>
+              <Text style={styles.priceTotalLabel}>Price</Text>
               <Text style={styles.priceTotal} testID="customer-price">{formatINR(p.customer_price)}</Text>
             </View>
+            <Text style={styles.priceNote}>Inclusive of all charges · Free shipping</Text>
           </View>
 
           <Section title="About the Artwork">
@@ -202,15 +200,6 @@ function TopBar({ router }: { router: any }) {
   );
 }
 
-function Row({ label, value }: { label: string; value: string }) {
-  return (
-    <View style={styles.priceRow}>
-      <Text style={styles.priceLabel}>{label}</Text>
-      <Text style={styles.priceValue}>{value}</Text>
-    </View>
-  );
-}
-
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <View style={styles.section}>
@@ -256,6 +245,7 @@ const styles = StyleSheet.create({
   priceDivider: { height: 1, backgroundColor: theme.colors.border, marginVertical: theme.spacing.sm },
   priceTotalLabel: { color: theme.colors.onSurface, fontSize: 16, fontWeight: "700" },
   priceTotal: { color: theme.colors.brand, fontSize: 24, fontWeight: "800", fontFamily: serifFont },
+  priceNote: { fontSize: 12, color: theme.colors.muted, marginTop: 6 },
   section: { marginTop: theme.spacing.xl },
   sectionTitle: { fontSize: 12, fontWeight: "800", letterSpacing: 1, color: theme.colors.onSurfaceSecondary, textTransform: "uppercase", marginBottom: theme.spacing.md },
   para: { fontSize: 15, color: theme.colors.onSurface, lineHeight: 23 },
